@@ -5,43 +5,44 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
+using DebugLogFile = QuestSaber.DebugLogFile;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public enum BackgroundMode
     {
-        /// <summary>Video-Seethrough an — der echte Raum ist sichtbar.</summary>
+        /// <summary>Video see-through on - the real room is visible.</summary>
         Passthrough = 0,
-        /// <summary>Song-Umgebung, ruhige Standardbeleuchtung.</summary>
+        /// <summary>Song environment, calm default lighting.</summary>
         Default = 1,
-        /// <summary>Song-Umgebung mit Lightshow.</summary>
+        /// <summary>Song environment with lightshow.</summary>
         Animated = 2
     }
 
     /// <summary>
-    /// Steuert die Hintergrund-Umgebung. LateUpdate (Order 1) läuft NACH dem GameManager
-    /// (Default 0) und liest die Raum-Pose/-Skalierung in DIESEM Frame — einen Frame
-    /// synchron zur gezeichneten Geometrie.
+    /// Controls the background environment. LateUpdate (order 1) runs AFTER the GameManager
+    /// (default 0) and reads the room pose/scale in THIS frame - one frame
+    /// in sync with the drawn geometry.
     /// </summary>
     [DefaultExecutionOrder(1)]
     public sealed class EnvironmentDirector : MonoBehaviour
     {
         public BackgroundMode Mode { get; private set; } = BackgroundMode.Passthrough;
 
-        // ArcViewer-Standardwerte für den Nebel (EnvironmentManager.EnvironmentParameters).
+        // ArcViewer default values for the fog (EnvironmentManager.EnvironmentParameters).
         private const float FogAttenuation = 1000f;
         private const float FogOffset = 0f;
         private const float FogHeight = 25f;
         private const float FogStartY = -80f;
 
-        // ArcViewer-Qualitätsstufe 1 (512 px Höhe): reduziert die Kosten der zweiten Render-Pass.
+        // ArcViewer quality level 1 (512 px height): reduces the cost of the second render pass.
         private const int BloomfogQuality = 1;
 
         private const float CaptureCamHeight = 2.0f;
 
-        /// <summary>Layer der Laser-Glow-Quads (ArcViewer „LightGlow") — die EINZIGE
-        /// Ebene, die die Bloomfog-Erfassung fotografiert (wie ArcViewer: Capture-Maske
-        /// 2048). Struktur/Noten/Wände fluten sonst die Nebeltextur.</summary>
+        /// <summary>Layer of the laser glow quads (ArcViewer "LightGlow") - the ONLY
+        /// layer that the bloomfog capture photographs (like ArcViewer: capture mask
+        /// 2048). Structure/notes/walls would otherwise flood the fog texture.</summary>
         private const int LightGlowLayer = 11;
 
         private Transform _root;
@@ -51,28 +52,18 @@ namespace BeatSaber.Environment
         private string _desiredEnvironment = EnvironmentParametersTable.DefaultEnvironmentName;
         private Coroutine _loadRoutine;
 
-        private Volume _postVolume;
         private Camera _camera;
         private Camera _captureCamera;
         private RenderTexture _captureTexture;
-        private ReflectionProbe _reflectionProbe;
+        /// <summary>Fog texture currently published as the global `_BloomfogTex`.</summary>
+        private Texture _publishedFogTexture;
 
-        // Sonde hängt am Raum-Root und rendert neu, wenn sich dessen Pose/Skalierung
-        // wesentlich geändert hat (nicht jede Frame).
-        private Vector3 _probeAnchorPos;
-        private Quaternion _probeAnchorRot;
-        private Vector3 _probeAnchorScale;
-        private bool _probeAnchorValid;
-        private float _nextProbeRenderTime;
-
-        // Merker für die RAUM-lokalen Shader-Globals (_RoomScale/_RoomAnchorPos): werden
-        // nur bei Änderung gesetzt (keine unnötigen SetGlobal-Aufrufe pro Frame).
+        // Trackers for the ROOM-local shader globals (_RoomScale/_RoomAnchorPos): set
+        // only on change (no unnecessary SetGlobal calls per frame).
         private float _roomScaleGlobals = 1f;
         private float _roomYGlobals;
-
-        // Layer, die die Reflexions-Sonde aufnimmt: Struktur (0) + Laser (10) + Glow (11).
-        // Noten/Wände/HUD bewusst NICHT (statische Bühne → stabil, kein Flackern).
-        private const int ReflectionCullingMask = (1 << 0) | (1 << 10) | (1 << 11);
+        /// <summary>Next room-sync diagnostic log time (see LateUpdate).</summary>
+        private float _nextRoomSyncLog;
 
         private void Awake()
         {
@@ -80,10 +71,10 @@ namespace BeatSaber.Environment
             rootGo.transform.SetParent(transform, false);
             _root = rootGo.transform;
 
-            // Globals vorinitialisieren, damit kein Frame mit einer Null-Matrix sampelt
-            // (Shader-Default wäre 0 -> NaN-UVs). Ersetzt jede Frame von UpdateCaptureMatrix.
+            // Pre-initialize globals so that no frame samples with a null matrix
+            // (shader default would be 0 -> NaN UVs). Replaces every frame of UpdateCaptureMatrix.
             Shader.SetGlobalMatrix("_BloomfogCaptureVP", Matrix4x4.identity);
-            Shader.SetGlobalMatrix("_BloomfogCaptureRP", Matrix4x4.identity);
+            Shader.SetGlobalMatrix("_BloomfogCaptureV", Matrix4x4.identity);
 
             Bloomfog.Quality = BloomfogQuality;
             Shader.SetGlobalTexture("_BloomfogTex", Texture2D.blackTexture);
@@ -92,13 +83,19 @@ namespace BeatSaber.Environment
             Shader.SetGlobalFloat("_CustomFogHeightFogHeight", FogHeight);
             Shader.SetGlobalFloat("_CustomFogHeightFogStartY", FogStartY);
 
-            // Raum-Metrik neutral vorinitialisieren (Skalierung 1, Raum-Y 0 = authored
-            // ArcViewer-Look); LateUpdate hält sie ab dem ersten Frame aktuell.
+            // Pre-initialize the room metric neutrally (scale 1, room Y 0 = authored
+            // ArcViewer look); LateUpdate keeps it up to date from the first frame.
             Shader.SetGlobalFloat("_RoomScale", 1f);
             Shader.SetGlobalVector("_RoomAnchorPos", Vector3.zero);
 
-            EnsurePostFx();
-            EnsureReflectionProbe(); // Beat-Saber-Look: gebackene Reflection Probes (Dump)
+            // ArcViewer/Beat Saber base rule: WITHOUT a light source the stage has NO colour
+            // of its own - only the lasers, the bloomfog and the notes emit. The environment
+            // scenes are loaded ADDITIVELY, so their own RenderSettings never apply; the
+            // active scene's skybox ambient (gray ~0.21) did, and every platform material
+            // multiplies it by _AmbientStrength = 0.2 - that was the "stage is still visible
+            // although the lights are off" report. Forced to flat black once here.
+            ForceBlackAmbient();
+
         }
 
         private void OnDestroy()
@@ -108,56 +105,81 @@ namespace BeatSaber.Environment
 
         private void Update()
         {
-            // Kamera transparent + Umgebung sichtbar ist immer falsch: sobald der echte
-            // Raum durchkommt (Modus Passthrough ODER PICO-Seethrough-Schalter an), muss
-            // die Umgebung verschwinden — unabhängig davon, WER den Zustand gesetzt hat.
-            bool seeThrough = Mode == BackgroundMode.Passthrough || PICO.PicoSeeThrough.Enabled;
-            if (!seeThrough) return;
+            // Camera transparent + environment visible is always wrong: as soon as the real
+            // room comes through (mode Passthrough OR Meta see-through switch on), the
+            // environment must disappear - regardless of WHO set the state.
+            bool seeThrough = Mode == BackgroundMode.Passthrough || MetaSeeThrough.Enabled;
+            if (!seeThrough) { _seeThroughSettled = false; return; }
 
-            // (a) Bühnen-Root darf nie aktiv sein.
+            // (a) Stage root must never be active.
             if (_root != null && _root.gameObject.activeSelf) _root.gameObject.SetActive(false);
 
-            // (b) Alle Renderer unter dem Director (auch hypothetische, außerhalb
-            //     von `_root` erzeugte) sind aus — deckt auch die frisch geladene
-            //     Szene eines nachträglich beendeten Lade-Vorgangs ab.
+            // (d) Keep the main camera transparent (Meta requirement: SolidColor alpha 0,
+            //     allowHDR off) - also against later opaque resets. Cheap, every frame.
+            EnforceTransparentCamera();
+
+            // (b)+(c) collect and switch every renderer only once per switch into see-through
+            // and after each finished stage load - NOT every frame (that allocated a renderer
+            // array per frame in the game's main mode = GC hitches on Quest).
+            if (_seeThroughSettled) return;
+            _seeThroughSettled = true;
+
+            // (b) All renderers under the director (including hypothetical ones created
+            //     outside of `_root`) are off - also covers the freshly loaded
+            //     scene of a subsequently finished load operation.
             SetEnvironmentRenderers(false);
 
-            // (c) Bloomfog-Erfassung + Reflexions-Sonde + Fake-Reflexionsstärke aus.
+            // (c) Bloomfog capture off.
             SetBloomfogActive(false);
-            try
-            {
-                if (_reflectionProbe != null && _reflectionProbe.enabled)
-                {
-                    _reflectionProbe.enabled = false;
-                    Shader.SetGlobalFloat("_ProbeReflStrength", 0f);
-                }
-            }
-            catch
-            {
-                // Sonde darf das Sicherheitsnetz nie blockieren.
-            }
-
-            // (d) Hauptkamera transparent halten (PICO-Pflicht: SolidColor Alpha 0,
-            //     allowHDR aus) — auch gegen spätere Opak-Rücksetzer.
-            EnforceTransparentCamera();
         }
 
+        /// <summary>False = the see-through safety net must collect the renderers again (mode switch,
+        /// finished stage load).</summary>
+        private bool _seeThroughSettled;
+
         // ==================================================================
-        // Raum-Synchronisation (LateUpdate, nach GameManager — DefaultExecutionOrder 1)
+        // Room synchronization (LateUpdate, after GameManager - DefaultExecutionOrder 1)
         // ==================================================================
-        // Die Bühne ist Kind des Raum-Roots: Position/Drehung/Skalierung übernimmt sie
-        // automatisch. Hier werden nur die EFFEKTE nachgezogen, die der Transform allein
-        // nicht mitnehmen kann: die Nebel-Globals der Shader (Raum-Metrik) und die
-        // Welt->Capture-VP der Erfassung. Die Sonde rendert bei Raum-Änderung neu.
+        // The stage is a child of the room root: it inherits position/rotation/scale
+        // automatically. Here only the EFFECTS are updated that the transform alone
+        // cannot carry along: the shaders' fog globals (room metric) and the
+        // world->capture VP of the capture.
         // ==================================================================
         private void LateUpdate()
         {
             if (_root == null) return;
             Vector3 pos = _root.position;
 
-            // RAUM-lokale Nebel-Metrik: Faktor UND Bodenhöhe des Raums (Fog-Band/-Dämpfung
-            // wachsen/schrumpfen mit der Bühne; bei Skalierung 1 und Raum-Y 0 = authored
-            // ArcViewer-Verhalten).
+            // ROOM-SYNC DIAGNOSTIC: proves (or disproves) on device whether the stage
+            // really carries the room yaw. The stage hangs under the room root
+            // (AttachToRoom), so BOTH angles must always match - a mismatch here is a
+            // hard data point for "background does not rotate correctly".
+            // Mismatched poses are logged at most every 5 s; matching poses every 20 s
+            // so the log carries the PROOF that they referenced.
+            float roomYaw = _root.parent != null ? _root.parent.eulerAngles.y : 0f;
+            float stageYaw = _root.eulerAngles.y;
+            float yawDiff = Mathf.Abs(Mathf.DeltaAngle(stageYaw, roomYaw));
+            float now = Time.realtimeSinceStartup;
+            if (now >= _nextRoomSyncLog)
+            {
+                if (yawDiff > 0.5f)
+                {
+                    _nextRoomSyncLog = now + 5f;
+                    Debug.LogWarning($"[Environment] ROOM-SYNC MISMATCH: stageYaw={stageYaw:0.0} " +
+                                     $"roomYaw={roomYaw:0.0} diff={yawDiff:0.0} - background does " +
+                                     "NOT follow the room orientation!");
+                }
+                else
+                {
+                    _nextRoomSyncLog = now + 20f;
+                    DebugLogFile.Mark($"env room-sync ok: stageYaw={stageYaw:0.0} (= roomYaw), " +
+                                      $"scale={_root.lossyScale.x:0.00}");
+                }
+            }
+
+            // ROOM-local fog metric: factor AND floor height of the room (fog band/-attenuation
+            // grow/shrink with the stage; at scale 1 and room Y 0 = authored
+            // ArcViewer behavior).
             float scale = _root.lossyScale.x;
             if (Mathf.Abs(scale - _roomScaleGlobals) > 0.0001f
                 || Mathf.Abs(pos.y - _roomYGlobals) > 0.0001f)
@@ -168,12 +190,14 @@ namespace BeatSaber.Environment
                 Shader.SetGlobalVector("_RoomAnchorPos", pos);
             }
 
-            // Erfassungs-VP nur, wenn die Erfassung aktiv ist (sonst wäre die letzte
-            // Matrix stehen geblieben; beim Abschalten setzt SetBloomfogActive Schwarz).
+            // Capture VP only when the capture is active (otherwise the last
+            // matrix would have remained; on shutdown SetBloomfogActive sets black).
             if (_captureCamera != null && _captureCamera.enabled)
+            {
                 UpdateCaptureMatrix();
+                PublishBloomfogTexture();
+            }
 
-            TrackReflectionProbe();
         }
 
         private void EnforceTransparentCamera()
@@ -193,32 +217,21 @@ namespace BeatSaber.Environment
         }
 
         // ==================================================================
-        // Öffentliche API (vom GameManager — Signaturen unverändert)
+        // Public API (from the GameManager - signatures unchanged)
         // ==================================================================
 
         public void ApplyMode(BackgroundMode mode)
         {
             Mode = mode;
+            _seeThroughSettled = false;
             bool opaque = mode != BackgroundMode.Passthrough;
 
-            SetPostProcessing(opaque);
+            DisablePostProcessing();
             SetCameraClear(opaque);
             if (_root != null) _root.gameObject.SetActive(opaque);
             SetEnvironmentRenderers(opaque);
             bool lit = mode != BackgroundMode.Passthrough;
             SetBloomfogActive(lit);
-
-            // Reflexions-Sonde (echte Neon-Reflexion auf dem Boden), wie im Original.
-            // Der Bodenshader sampelt `unity_SpecCube0`; `_ProbeReflStrength` schaltet ein/aus.
-            try
-            {
-                if (_reflectionProbe != null) _reflectionProbe.enabled = lit;
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[BeatSaber] Reflexions-Sonde: " + ex.Message);
-            }
-            Shader.SetGlobalFloat("_ProbeReflStrength", lit ? 1f : 0f);
 
             if (!opaque)
             {
@@ -226,7 +239,11 @@ namespace BeatSaber.Environment
                 return;
             }
 
-            if (_loadedEnvironment != _desiredEnvironment
+            // Never start a coroutine on an inactive object - Unity refuses it and
+            // only prints a red error ("game object ... is inactive"). Then just refresh the
+            // light parameters; the load is retried once the object is active again.
+            if (isActiveAndEnabled
+                && _loadedEnvironment != _desiredEnvironment
                 && _loadingEnvironment != _desiredEnvironment
                 && _loadRoutine == null)
             {
@@ -237,7 +254,7 @@ namespace BeatSaber.Environment
                 EnvironmentLightManager.UpdateLightParameters();
         }
 
-        /// <summary>Wählt die Umgebung (Map-Name); lädt sie bei Bedarf nach.</summary>
+        /// <summary>Selects the environment (map name); loads it on demand.</summary>
         public void SetEnvironment(string environmentName, Func<float, float> toSeconds)
         {
             _desiredEnvironment = EnvironmentParametersTable.Normalize(environmentName);
@@ -246,12 +263,26 @@ namespace BeatSaber.Environment
             EnvironmentColorManager.SetPalette(EnvironmentColorTable.Get(_desiredEnvironment));
 
             if (Mode == BackgroundMode.Passthrough) return;
+            if (!isActiveAndEnabled) return;   // No coroutine on an inactive object
             if (_loadedEnvironment == _desiredEnvironment) return;
             if (_loadingEnvironment == _desiredEnvironment) return;
-            if (_loadRoutine != null) return;
+            if (_loadRoutine != null)
+            {
+                // A load is already running for ANOTHER environment. Do NOT drop the
+                // request: park it so the running routine's "changed while loading"
+                // path (or TryStartPendingLoad after it finishes) picks it up. The
+                // previous version silently ignored the wish and the OLD environment
+                // could stick until the next unrelated SetEnvironment call.
+                _pendingEnvironment = _desiredEnvironment;
+                return;
+            }
             _loadingEnvironment = _desiredEnvironment;
             _loadRoutine = StartCoroutine(SwitchEnvironmentRoutine(_desiredEnvironment));
         }
+
+        /// <summary>Request that arrived while another load was still running (see
+        /// <see cref="SetEnvironment"/>). Consumed by the switch routine.</summary>
+        private string _pendingEnvironment;
 
         public void AttachToRoom(Transform roomRoot)
         {
@@ -262,49 +293,7 @@ namespace BeatSaber.Environment
             _root.localScale = Vector3.one;
         }
 
-        /// <summary>
-        /// Hält die Reflexions-Sonde an der Raum-Pose (sie hängt als Kind am Raum-Root und
-        /// übernimmt Pose + Skalierung von selbst) und rendert sie neu, wenn sich Pose ODER
-        /// Skalierung wesentlich geändert haben. Da die Bühne relativ zur Sonde statisch
-        /// bleibt (Self-Reflection), ist EIN Render pro wesentlicher Änderung korrekt —
-        /// physisches Drehen des Spielers bewegt die Bühne NICHT (kein Neu-Render),
-        /// Raum-Drehung/-Versatz im Menü, Raum-Folge oder Live-Skalierung dagegen schon.
-        /// </summary>
-        private void TrackReflectionProbe()
-        {
-            if (_reflectionProbe == null || !_reflectionProbe.enabled || _root == null) return;
-            Vector3 pos = _root.position;
-            Quaternion rot = _root.rotation;
-            Vector3 scale = _root.lossyScale;
-            bool changed = !_probeAnchorValid
-                || (pos - _probeAnchorPos).sqrMagnitude > 0.05f * 0.05f
-                || Quaternion.Angle(_probeAnchorRot, rot) > 0.5f
-                || (scale - _probeAnchorScale).sqrMagnitude > 0.001f * 0.001f;
-            if (!changed) return;
-            if (Time.unscaledTime < _nextProbeRenderTime)
-            {
-                // Raum-Folge (Bühne bewegt sich pro Frame): Throttle aktiv. Pose-Merkwerte
-                // erst beim tatsächlichen Render aktualisieren, damit nach Ablauf des
-                // Throttles garantiert noch einmal neu gerendert wird.
-                _probeAnchorValid = false;
-                return;
-            }
-            _probeAnchorPos = pos;
-            _probeAnchorRot = rot;
-            _probeAnchorScale = scale;
-            _probeAnchorValid = true;
-            _nextProbeRenderTime = Time.unscaledTime + 0.15f;
-            try
-            {
-                _reflectionProbe.RenderProbe();
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[BeatSaber] Reflexions-Sonde: Render fehlgeschlagen: " + ex.Message);
-            }
-        }
-
-        /// <summary>Jeden Frame vom GameManager.</summary>
+        /// <summary>Every frame from the GameManager.</summary>
         public void Tick(float songTime, float songBeat)
         {
             EnvironmentClock.CurrentTime = songTime;
@@ -316,8 +305,8 @@ namespace BeatSaber.Environment
         }
 
         /// <summary>
-        /// Lightshow der Map laden. Maps ohne Licht-Events bekommen die Auto-Lightshow,
-        /// damit die Umgebung im Modus „Animiert" immer lebt.
+        /// Load the map's lightshow. Maps without light events get the auto lightshow
+        /// so that the environment in mode "Animated" is always alive.
         /// </summary>
         public void LoadLightshow(BeatmapChart chart, SongMeta meta, Func<float, float> toSeconds)
         {
@@ -341,8 +330,14 @@ namespace BeatSaber.Environment
             var floats = new List<float>();
             var hasColor = new List<bool>();
             var colors = new List<Color>();
+            var extras = new List<LightEventExtras>();
             bool animated = Mode == BackgroundMode.Animated;
 
+            // Environment-specific lightshow behaviour (back-laser flip on Dragons/FitBeat)
+            // has to be known BEFORE the events are read - see EnvironmentLightManager.
+            EnvironmentLightManager.ApplyEnvironment(_desiredEnvironment);
+
+            int mapEventCount = 0;
             if (animated && chart != null && chart.LightEvents != null)
             {
                 foreach (var e in chart.LightEvents)
@@ -353,7 +348,9 @@ namespace BeatSaber.Environment
                     floats.Add(e._floatValue);
                     hasColor.Add(e._hasCustomColor);
                     colors.Add(e._customColor);
+                    extras.Add(e.Extras);
                 }
+                mapEventCount = chart.LightEvents.Count;
             }
 
             var boostBeats = new List<float>();
@@ -367,6 +364,7 @@ namespace BeatSaber.Environment
                 }
             }
 
+            bool autoShow = false;
             if (animated && types.Count == 0 && boostBeats.Count == 0)
             {
                 float total = 0f;
@@ -375,25 +373,87 @@ namespace BeatSaber.Environment
                         if (n._time > total) total = n._time;
                 AutoLightshow.Populate(types, beats, values, floats, hasColor, colors,
                                        boostBeats, boostVals, total + 32f);
+                autoShow = true;
             }
 
             EnvironmentLightManager.LoadEvents(types, beats, values, floats, hasColor, colors,
-                                               boostBeats, boostVals);
+                                               extras, boostBeats, boostVals);
+
+            // One conclusive line for "animated shows nothing": mode, how many events
+            // came from the MAP (0 + auto=True means the map has no lightshow at all), how
+            // many boost events there are - and how many of the events carry custom extras
+            // (lightID/nameFilter/easing/ring parameters), because those are what the
+            // ArcViewer driver adds on top of the vanilla lightshow.
+            int extraCount = 0;
+            int lightIdCount = 0;
+            for (int i = 0; i < extras.Count; i++)
+            {
+                if (extras[i] == null) continue;
+                extraCount++;
+                if (extras[i]._lightID != null && extras[i]._lightID.Length > 0) lightIdCount++;
+            }
+            Debug.Log($"[QuestSaber] Lightshow: mode={Mode}, map events={mapEventCount}, " +
+                      $"boost={boostBeats.Count}, auto-show={autoShow}, extras={extraCount} " +
+                      $"(lightID={lightIdCount}), flipBackLasers={EnvironmentLightManager.FlipBackLasers}, " +
+                      $"environment={_desiredEnvironment}.");
 
             if (Mode == BackgroundMode.Default) EnvironmentLightManager.StaticLights = true;
             EnvironmentLightManager.UpdateLightParameters();
         }
 
         // ==================================================================
-        // Bloomfog-Erfassungskamera
+        // Ambient
+        // ==================================================================
+        /// <summary>
+        /// Forces the global ambient probe to flat black. The ArcViewer platform shaders add
+        /// `unity_AmbientSky/Equator/Ground * _AmbientStrength` as their "own colour"; with the
+        /// skybox ambient of the active scene that made the stage glow gray even with the
+        /// lightshow off. Called on startup and after every environment load (cheap, once per
+        /// song) so a scene load can never re-introduce ambient.
+        /// </summary>
+        private static void ForceBlackAmbient()
+        {
+            RenderSettings.ambientMode = AmbientMode.Flat;
+            RenderSettings.ambientLight = Color.black;
+            RenderSettings.ambientSkyColor = Color.black;
+            RenderSettings.ambientEquatorColor = Color.black;
+            RenderSettings.ambientGroundColor = Color.black;
+            RenderSettings.ambientIntensity = 0f;
+            // The FALLBACK reflection too: the platform shaders (and any lit material) mirrored the
+            // main scene's default grey-blue sky (unity_SpecCube0), which made the whole stage look
+            // almost white even with all lights off. Black cubemap + intensity 0 = nothing.
+            // There is no reflection probe on purpose: under URP 17 these CG shaders never see a
+            // probe (only this default), and a live probe re-rendered the stage every frame for it.
+            RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
+            RenderSettings.customReflectionTexture = BlackCubemap;
+            RenderSettings.reflectionIntensity = 0f;
+            // Recomputes the SH ambient probe that the shaders read (unity_Ambient*).
+            DynamicGI.UpdateEnvironment();
+        }
+
+        private static Cubemap _blackCubemap;
+        private static Cubemap BlackCubemap
+        {
+            get
+            {
+                if (_blackCubemap != null) return _blackCubemap;
+                _blackCubemap = new Cubemap(1, TextureFormat.RGBA32, false) { name = "BlackReflection" };
+                for (int f = 0; f < 6; f++) _blackCubemap.SetPixel((CubemapFace)f, 0, 0, Color.black);
+                _blackCubemap.Apply(false, true);
+                return _blackCubemap;
+            }
+        }
+
+        // ==================================================================
+        // Bloomfog capture camera
         // ==================================================================
         private void EnsureCaptureCamera()
         {
             if (_captureCamera != null) return;
 
             var go = new GameObject("[Bloomfog Capture]");
-            // Kind des Bühnen-Roots an lokaler Höhe CaptureCamHeight: Die Erfassung hängt
-            // RAUM-FEST (dieselbe Pose) und skaliert mit dem Raum (Höhe = 2,0 × roomScale).
+            // Child of the stage root at local height CaptureCamHeight: the capture is
+            // ROOM-FIXED (same pose) and scales with the room (height = 2.0 x roomScale).
             go.transform.SetParent(_root, false);
             go.transform.localPosition = new Vector3(0f, CaptureCamHeight, 0f);
             go.transform.localRotation = Quaternion.identity;
@@ -404,81 +464,34 @@ namespace BeatSaber.Environment
             _captureCamera.allowHDR = true;
             _captureCamera.allowMSAA = false;
             _captureCamera.depthTextureMode = DepthTextureMode.None;
-            // ArcViewer 1:1: die Erfassung fotografiert NUR die Glow-Ebene (die großen
-            // weichen Laser-Glow-Quads). Ohne Maske landete die GESAMTE Szene (Noten,
-            // Wände, Struktur) in der Nebeltextur — Kosten ohne Nutzen und falscher Look.
-            _captureCamera.cullingMask = 1 << LightGlowLayer;
+            // ArcViewer 1:1: the capture photographs ONLY the glow layer (the large
+            // soft laser glow quads) plus the sabers. Without a mask the ENTIRE scene
+            // (notes, walls, structure) ended up in the fog texture - cost without benefit
+            // and wrong look. The sabers belong in the reflection: in Beat Saber the floor
+            // lights up under the blades. Notes (7) and walls (9) stay out - they would
+            // smear a solid block of colour into the fog and hide the lasers.
+            _captureCamera.cullingMask = (1 << LightGlowLayer) | (1 << GameConfig.SaberLayer);
 
             var data = _captureCamera.GetUniversalAdditionalCameraData();
             if (data != null)
             {
-                data.allowXRRendering = false;   // mono, Hilfskamera
+                data.allowXRRendering = false;   // mono, helper camera
                 data.renderPostProcessing = false;
             }
         }
 
-        // ==================================================================
-        // Reflexions-Sonde — Beat-Saber-Look (Dump: `BakedReflectionProbe`).
-        // Realtime-Probe, aber ViaScripting + EINMALIG pro Umgebungs-Ladung gerendert
-        // (128 px, nur die statische Bühne) — der performante VR-Weg statt SSR. Der
-        // Bodenshader sampelt `unity_SpecCube0` (URP GlobalIllumination.hlsl).
-        // ==================================================================
-        private void EnsureReflectionProbe()
+        /// <summary>
+        /// Publishes the blurred capture as the global `_BloomfogTex` that every ArcViewer
+        /// platform/laser shader samples. Called from LateUpdate = after the capture camera
+        /// has rendered this frame and BEFORE the main camera renders, and only when the
+        /// texture actually changed (one SetGlobal call per change, none per frame).
+        /// </summary>
+        private void PublishBloomfogTexture()
         {
-            if (_reflectionProbe != null) return;
-            try
-            {
-                var go = new GameObject("[Reflection Probe]");
-                // Kind des Bühnen-Roots: Pose UND Größe folgen dem Raum (size 160×80×160
-                // und center (0,12,0) sind lokal, skaliert mit roomScale).
-                go.transform.SetParent(_root, false);
-                go.transform.localPosition = Vector3.zero;
-                go.transform.localRotation = Quaternion.identity;
-                go.transform.localScale = Vector3.one;
-                var probe = go.AddComponent<ReflectionProbe>();
-                probe.mode = ReflectionProbeMode.Realtime;
-                probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
-                probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.AllFacesAtOnce;
-                probe.resolution = 128;
-                probe.cullingMask = ReflectionCullingMask;
-                probe.size = new Vector3(160f, 80f, 160f);
-                probe.center = new Vector3(0f, 12f, 0f);
-                probe.nearClipPlane = 0.1f;
-                probe.farClipPlane = 400f;
-                probe.intensity = 1f;
-                probe.enabled = false;
-                _reflectionProbe = probe;
-            }
-            catch (Exception ex)
-            {
-                // Kein Spielbruch: ohne Probe bleibt der Boden beim Fake-Bloomfog-Glanz.
-                _reflectionProbe = null;
-                Debug.LogWarning("[BeatSaber] Reflexions-Sonde konnte nicht erstellt werden: " + ex.Message);
-            }
-        }
-
-        /// <summary>Rendert die Reflexions-Sonde einmalig (nach dem Umgebungs-Laden).</summary>
-        private void RefreshReflectionProbe()
-        {
-            if (_reflectionProbe == null || !_reflectionProbe.enabled) return;
-            try
-            {
-                if (_root != null)
-                {
-                    // Die Sonde hängt als Kind am Raum-Root und steht damit bereits auf der
-                    // Bühnen-Pose/-Skalierung. Merker setzen, damit TrackReflectionProbe die
-                    // frisch gerenderte Reflexion nicht sofort erneut auslöst.
-                    _probeAnchorPos = _root.position;
-                    _probeAnchorRot = _root.rotation;
-                    _probeAnchorScale = _root.lossyScale;
-                    _probeAnchorValid = true;
-                }
-                _reflectionProbe.RenderProbe();
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[BeatSaber] Reflexions-Sonde: Render fehlgeschlagen: " + ex.Message);
-            }
+            var tex = Bloomfog.OutputTexture;
+            if (tex == null || ReferenceEquals(tex, _publishedFogTexture)) return;
+            _publishedFogTexture = tex;
+            Shader.SetGlobalTexture("_BloomfogTex", tex);
         }
 
         private void SetBloomfogActive(bool on)
@@ -486,8 +499,9 @@ namespace BeatSaber.Environment
             if (!on)
             {
                 Bloomfog.CaptureCamera = null;
+                _publishedFogTexture = null;
                 if (_captureCamera != null) _captureCamera.enabled = false;
-                // Shader sofort neutral stellen (sonst bliebe die letzte Nebeltextur stehen).
+                // Set the shader neutral immediately (otherwise the last fog texture would remain).
                 Shader.SetGlobalTexture("_BloomfogTex", Texture2D.blackTexture);
                 return;
             }
@@ -496,10 +510,16 @@ namespace BeatSaber.Environment
             FindCamera();
             if (_captureTexture == null && _camera != null)
             {
-                // Größe wie ArcViewer: Referenzhöhe × Seitenverhältnis der Hauptkamera.
+                // Size like ArcViewer: reference height x aspect ratio of the main camera.
+                // DEPTH-BUFFER 24 REQUIRED: Unity 6's RenderGraph rejects camera rendering
+                // into a depth-less Render Texture ("output Render Texture must have a
+                // depth buffer" / "Fake or uninitialized surface" - seen on device in the
+                // debug log from the FIRST frame). With depth=0 the whole bloomfog pass
+                // aborted every frame -> _BloomfogTex never updated -> no glow, no laser
+                // reflection, the stage stayed in its static base look.
                 int refHeight = new[] { 256, 512, 1024, 2048, 4096 }[Mathf.Clamp(BloomfogQuality, 0, 4)];
                 int width = Mathf.Max(16, Mathf.RoundToInt(refHeight * _camera.aspect));
-                _captureTexture = new RenderTexture(width, refHeight, 0, RenderTextureFormat.DefaultHDR)
+                _captureTexture = new RenderTexture(width, refHeight, 24, RenderTextureFormat.DefaultHDR)
                 {
                     name = "BloomfogCapture",
                     useMipMap = false,
@@ -515,28 +535,29 @@ namespace BeatSaber.Environment
             Bloomfog.CaptureCamera = _captureCamera;
         }
 
-        /// <summary>Jeden Frame (LateUpdate): VP der RAUM-festen Erfassung aktualisieren.
-        /// Die Kamera selbst steht als Kind des Raum-Roots bereits korrekt — nur das
-        /// Seitenverhältnis (von der Hauptkamera) und die Welt->Capture-VP-Matrix müssen
-        /// pro Frame frisch sein.</summary>
+        /// <summary>Every frame (LateUpdate): update the VP of the ROOM-fixed capture.
+        /// The camera itself is already correct as a child of the room root - only the
+        /// aspect ratio (from the main camera) and the world->capture VP matrix must
+        /// be fresh per frame.</summary>
         private void UpdateCaptureMatrix()
         {
             if (_captureCamera == null || _camera == null || _root == null) return;
             _captureCamera.aspect = _camera.aspect;
 
-            // VP der (raumfesten) Erfassung: Welt -> Capture-NDC für die Shader-UVs. Die
-            // Shader projizieren Weltpunkte mit `_BloomfogCaptureVP` in den Kamera-Sichtraum —
-            // so bleiben Nebel und Fake-Reflexionen BÜHNENFEST: Raum-Drehung/-Versatz
-            // (Joystick/Menü) dreht ALLES mit, Kopf-/Körperbewegung des Spielers dreht
-            // NICHTS. Erfassungshöhe und Stage skalieren gemeinsam (beide unter dem Raum-Root).
+            // VP of the (room-fixed) capture: world -> capture NDC for the shader UVs. The
+            // shaders project world points with `_BloomfogCaptureVP` into the camera view space -
+            // this way fog and fake reflections remain STAGE-FIXED: room rotation/offset
+            // (joystick/menu) rotates EVERYTHING, head/body movement of the player rotates
+            // NOTHING. Capture height and stage scale together (both under the room root).
             var vp = _captureCamera.projectionMatrix * _captureCamera.worldToCameraMatrix;
             Shader.SetGlobalMatrix("_BloomfogCaptureVP", vp);
-            // Rotation Welt->Erfassung (Normalen-Projektion für den Reflexions-Versatz).
-            Shader.SetGlobalMatrix("_BloomfogCaptureRP",
-                Matrix4x4.TRS(Vector3.zero, _root.rotation, Vector3.one));
+            // View of the same capture: the platform shaders shift the fake reflection along the
+            // normal in THIS space (never UNITY_MATRIX_V = the eye, which made reflections slide
+            // when the head or the room turned against the stage).
+            Shader.SetGlobalMatrix("_BloomfogCaptureV", _captureCamera.worldToCameraMatrix);
         }
 
-        /// <summary>Schaltet ALLE Renderer unter dem EnvironmentDirector (Passthrough-Sicherung).</summary>
+        /// <summary>Toggles ALL renderers under the EnvironmentDirector (passthrough safety).</summary>
         private void SetEnvironmentRenderers(bool visible)
         {
             var renderers = GetComponentsInChildren<Renderer>(true);
@@ -548,7 +569,7 @@ namespace BeatSaber.Environment
         }
 
         // ==================================================================
-        // Szenen laden/entladen
+        // Load/unload scenes
         // ==================================================================
         private IEnumerator SwitchEnvironmentRoutine(string environmentName)
         {
@@ -557,8 +578,8 @@ namespace BeatSaber.Environment
             var load = SceneManager.LoadSceneAsync(environmentName, LoadSceneMode.Additive);
             if (load == null)
             {
-                Debug.LogWarning($"[BeatSaber] Umgebungs-Szene '{environmentName}' nicht ladbar " +
-                                 "(fehlt in den Build Settings?).");
+                Debug.LogWarning($"[QuestSaber] Environment scene '{environmentName}' not loadable " +
+                                 "(missing from the Build Settings?).");
                 _loadingEnvironment = null;
                 _loadRoutine = null;
                 yield break;
@@ -582,39 +603,63 @@ namespace BeatSaber.Environment
                 foreach (var go in scene.GetRootGameObjects())
                 {
                     SceneManager.MoveGameObjectToScene(go, managerScene);
-                    // worldPositionStays = FALSE ist der RICHTUNGS-Fix: Die Bühne hängt als
-                    // Kind am Raum-Root (`_root` in `_gameRoot`, Identität) und übernimmt
-                    // dessen Position + Gier + Skalierung; mit "false" bleibt der authored
-                    // Lokaltransform erhalten. Mit "true" würde die authored WELT-Drehung
-                    // eingefroren — dann dreht der Hintergrund NICHT mit den Noten
-                    // (gemeldete Richtungs-Diskrepanz).
+                    // worldPositionStays = FALSE is the DIRECTION fix: the stage hangs as a
+                    // child on the room root (`_root` in `_gameRoot`, identity) and inherits
+                    // its position + yaw + scale; with "false" the authored
+                    // local transform is preserved. With "true" the authored WORLD rotation
+                    // would be frozen - then the background would NOT rotate with the notes
+                    // (reported direction discrepancy).
                     go.transform.SetParent(_root, false);
                     _loadedObjects.Add(go);
                 }
                 SceneManager.UnloadSceneAsync(scene);
             }
+            else
+            {
+                // The scene handle exists but nothing loaded (e.g. not in the build
+                // settings). Marking it "loaded" anyway would pin an EMPTY environment:
+                // every later SetEnvironment for that name early-returned and the stage
+                // never came. Leave the slot unset so a retry stays possible.
+                Debug.LogWarning($"[QuestSaber] Environment '{environmentName}' did NOT load " +
+                                 "(missing from the build settings?) - stage stays unlit until a retry.");
+                _loadingEnvironment = null;
+                _loadRoutine = null;
+                TryStartPendingLoad();
+                yield break;
+            }
 
             _loadedEnvironment = environmentName;
             if (_root != null) _root.gameObject.SetActive(Mode != BackgroundMode.Passthrough);
+            // A freshly loaded stage must never come back with ambient light (see Awake).
+            ForceBlackAmbient();
             LogHierarchyOrphans();
             EnvironmentLightManager.UpdateLightParameters();
-            RefreshReflectionProbe();
-            Debug.Log($"[BeatSaber] Umgebung geladen: {environmentName}.");
+            _seeThroughSettled = false;   // a freshly loaded stage must be switched off in see-through too
+            Debug.Log($"[QuestSaber] Environment loaded: {environmentName}.");
             _loadingEnvironment = null;
             _loadRoutine = null;
         }
 
-        /// <summary>Startet den aktuell gewünschten Umgebungs-Ladevorgang, falls zulässig.
-        /// Auch nach einem VERWORFENEN (überholten) Ladevorgang aufgerufen — dort zieht er
-        /// den später gewünschten Namen nach, den SetEnvironment nur gemerkt hatte.</summary>
+        /// <summary>Starts the currently desired environment load operation, if allowed.
+        /// Also called after a DISCARDED (outdated) load operation - there it pulls in
+        /// the later requested name that SetEnvironment had only noted. A request that
+        /// arrived WHILE another load was running sits in <see cref="_pendingEnvironment"/>
+        /// and has priority over the stale desired value.</summary>
         private void TryStartPendingLoad()
         {
             if (Mode == BackgroundMode.Passthrough) return;
-            if (_loadedEnvironment == _desiredEnvironment) return;
-            if (_loadingEnvironment == _desiredEnvironment) return;
+            if (!isActiveAndEnabled) return;   // No coroutine on an inactive object
             if (_loadRoutine != null) return;
-            _loadingEnvironment = _desiredEnvironment;
-            _loadRoutine = StartCoroutine(SwitchEnvironmentRoutine(_desiredEnvironment));
+
+            // Prefer the parked request (it is the NEWEST wish), else the current desired.
+            string target = _pendingEnvironment;
+            _pendingEnvironment = null;
+            if (string.IsNullOrEmpty(target)) target = _desiredEnvironment;
+
+            if (string.IsNullOrEmpty(target) || _loadedEnvironment == target) return;
+            if (_loadingEnvironment == target) return;
+            _loadingEnvironment = target;
+            _loadRoutine = StartCoroutine(SwitchEnvironmentRoutine(target));
         }
 
         private void LogHierarchyOrphans()
@@ -633,14 +678,14 @@ namespace BeatSaber.Environment
                 }
             }
             if (orphans == 0)
-                Debug.Log($"[BeatSaber] Hierarchie ok: alle {_loadedObjects.Count} geladene Wurzel(n) " +
-                          "hängen unter dem Raum-Anker.");
+                Debug.Log($"[QuestSaber] Hierarchy ok: all {_loadedObjects.Count} loaded root(s) " +
+                          "are under the room anchor.");
             else
-                Debug.LogWarning($"[BeatSaber] {orphans} Renderer außerhalb des Raum-Ankers " +
-                                 $"(drehen NICHT mit); Beispiele: {examples}");
+                Debug.LogWarning($"[QuestSaber] {orphans} renderers outside the room anchor " +
+                                 $"(do NOT rotate with it); examples: {examples}");
         }
 
-        // Kleiner Helfer: Hierarchie-Pfad eines Transforms für die Diagnose.
+        // Small helper: hierarchy path of a transform for diagnostics.
         private static string TransformPath(Transform t)
         {
             if (t == null) return "<null>";
@@ -671,66 +716,28 @@ namespace BeatSaber.Environment
         }
 
         // ==================================================================
-        // Kamera + Post-Processing (Bloom + Grading) — nur in Default/Animiert
+        // Camera
         // ==================================================================
-        private void EnsurePostFx()
-        {
-            if (_postVolume != null) return;
-
-            var go = new GameObject("[Environment PostFX]");
-            go.transform.SetParent(transform, false);
-            _postVolume = go.AddComponent<Volume>();
-            _postVolume.isGlobal = true;
-            _postVolume.priority = 100f;
-            _postVolume.weight = 0f;
-
-            // PostProcessProfile 1:1 aus ArcViewer (Assets/Rendering/PostProcessProfile.asset):
-            // Bloom-Schwelle 1,0 (NUR die übersteuerten Laser/Glows glühen — der HDR-Boost
-            // kommt aus EnvironmentLightManager.LightEmission 6,5), Intensität 1,5,
-            // sehr enger Scatter 0,1 (kleine harte Halos), 4 statt 6 Iterationen.
-            // Tonemapping bleibt ABWESEND (ArcViewer: None) — HDR-Werte rollen ungeclampt ab.
-            var profile = ScriptableObject.CreateInstance<VolumeProfile>();
-            var bloom = profile.Add<Bloom>(true);
-            bloom.intensity.Override(1.5f);
-            bloom.threshold.Override(1.0f);
-            bloom.scatter.Override(0.1f);
-            bloom.maxIterations.Override(4); // ArcViewer: kompakte Blur-Kette (URP 14: maxIterations statt skipIterations)
-            bloom.highQualityFiltering.Override(false);
-
-            // Farb-Regularie wie ArcViewer: dunkle Schatten, leicht gezogene Lichter,
-            // minimaler Gamma-Lift — lässt die Neon-Farben „knallen".
-            var smh = profile.Add<ShadowsMidtonesHighlights>(true);
-            smh.shadows.Override(new Vector4(1f, 1f, 1f, -0.3937f));
-            smh.midtones.Override(new Vector4(1f, 1f, 1f, 0f));
-            smh.highlights.Override(new Vector4(1f, 1f, 1f, -0.1575f));
-            smh.shadowsStart.Override(0f);
-            smh.shadowsEnd.Override(0.15f);
-            var lgg = profile.Add<LiftGammaGain>(true);
-            lgg.gamma.Override(new Vector4(1f, 1f, 1f, 0.0591f));
-
-            var vignette = profile.Add<Vignette>(true);
-            vignette.intensity.Override(0.25f);
-            vignette.smoothness.Override(0.4f);
-            _postVolume.profile = profile;
-        }
-
         private void FindCamera()
         {
             if (_camera != null) return;
             _camera = Camera.main;
-            if (_camera == null) _camera = FindObjectOfType<Camera>();
+            if (_camera == null) _camera = FindAnyObjectByType<Camera>(FindObjectsInactive.Include);
         }
 
-        private void SetPostProcessing(bool on)
+        /// <summary>No screen post-processing on the main camera. The ArcViewer bloom + grading +
+        /// vignette sat on top of the bloomfog glow: with HDR it washed the whole stage out to
+        /// white, and a vignette darkens the edge of each eye in VR. The glow comes only from the
+        /// bloomfog (like Beat Saber on Quest), which also saves full-screen passes at 120 Hz.</summary>
+        private void DisablePostProcessing()
         {
-            if (_postVolume != null) _postVolume.weight = on ? 1f : 0f;
             FindCamera();
             if (_camera == null) return;
             var data = _camera.GetUniversalAdditionalCameraData();
-            if (data != null) data.renderPostProcessing = on;
+            if (data != null) data.renderPostProcessing = false;
         }
 
-        // Passthrough braucht transparenten Hintergrund (PICO-Pflicht, siehe PicoSeeThrough).
+        // Passthrough needs a transparent background (Meta requirement, see MetaSeeThrough).
         private void SetCameraClear(bool opaque)
         {
             FindCamera();
@@ -739,6 +746,11 @@ namespace BeatSaber.Environment
             _camera.backgroundColor = opaque
                 ? EnvironmentLightManager.CurrentBackground
                 : new Color(0f, 0f, 0f, 0f);
+
+            // LDR main camera: without post-processing an HDR buffer only costs bandwidth (the
+            // output clamps the same), and passthrough needs it off anyway (alpha 0 background).
+            // HDR stays on for the bloomfog capture camera, which needs the overdriven lasers.
+            _camera.allowHDR = false;
         }
     }
 }

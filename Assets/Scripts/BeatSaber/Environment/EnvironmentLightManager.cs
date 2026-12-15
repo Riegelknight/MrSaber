@@ -1,23 +1,23 @@
 // ==============================================================================
-//  EnvironmentLightManager — Lightshow-Auswertung (Port aus ArcViewer LightManager.cs).
+//  EnvironmentLightManager - lightshow evaluation (port from ArcViewer LightManager.cs).
 // ==============================================================================
-//  Übernommen 1:1 aus ArcViewer (Assets/__Scripts/Previewer/MapControl/Lightshow/
-//  LightManager.cs): berechnet je Frame die Lichtfarbe der Event-Typen
-//  (0 Rückenlaser, 1 Ringe, 2 linke Laser, 3 rechte Laser, 4 Mittellichter),
-//  die Laser-Drehgeschwindigkeit (12/13) und den Color-Boost. Die Farbwerte
-//  werden per statischem Event an alle LightHandler geschickt (wie im Original).
+//  Taken 1:1 from ArcViewer (Assets/__Scripts/Previewer/MapControl/Lightshow/
+//  LightManager.cs): computes the light color of the event types per frame
+//  (0 back lasers, 1 rings, 2 left lasers, 3 right lasers, 4 center lights),
+//  the laser rotation speed (12/13) and the color boost. The color values
+//  are sent to all LightHandlers via a static event (as in the original).
 //
-//  Anpassungen: Zeitquelle = EnvironmentClock; Farbsatz = EnvironmentColorManager;
-//  statische Liste statt Szenen-Komponente. `StaticLights = true` zeigt die
-//  ruhige Standard-Beleuchtung (Modus „Default"), `false` spielt die Song-Lightshow
-//  (Modus „Animiert").
-//  Kontext: Architektur siehe PROJECT_NOTES.md (Projektwurzel).
+//  Adjustments: time source = EnvironmentClock; color set = EnvironmentColorManager;
+//  static list instead of a scene component. `StaticLights = true` shows the
+//  calm default lighting (mode "Default"), `false` plays the song lightshow
+//  (mode "Animated").
+//  Context: architecture see PROJECT_NOTES.md (project root).
 // ==============================================================================
 using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public static class EnvironmentLightManager
     {
@@ -25,7 +25,7 @@ namespace BeatSaber.Environment
 
         public static float LightEmission = 6.5f;
 
-        /// <summary>Aktuelle Umgebungsparameter (Ringe/Laser) — Default-Umgebung.</summary>
+        /// <summary>Current environment parameters (rings/lasers) - default environment.</summary>
         public static EnvironmentLightParameters CurrentParameters = new EnvironmentLightParameters();
 
         private static bool _staticLights = true;
@@ -36,7 +36,6 @@ namespace BeatSaber.Environment
             {
                 if (_staticLights == value) return;
                 _staticLights = value;
-                OnStaticLightsChanged?.Invoke();
             }
         }
 
@@ -47,9 +46,37 @@ namespace BeatSaber.Environment
             set => _boostActive = value;
         }
 
+        /// <summary>
+        /// Some environments have their back/bottom lasers wired the other way round: red
+        /// and blue of back-laser events are swapped there. 1:1 ArcViewer
+        /// (`LightManager.backLaserFlipEnvironments`), set per environment in
+        /// <see cref="ApplyEnvironment"/> BEFORE the events are read.
+        /// </summary>
+        public static bool FlipBackLasers { get; private set; }
+
+        private static readonly string[] backLaserFlipEnvironments =
+        {
+            "DragonsEnvironment",
+            "FitBeatEnvironment"
+        };
+
+        /// <summary>Environment-specific lightshow behaviour (ArcViewer sets this on every
+        /// environment change). Called by the EnvironmentDirector before LoadEvents.</summary>
+        public static void ApplyEnvironment(string environmentName)
+        {
+            bool flip = false;
+            if (!string.IsNullOrEmpty(environmentName))
+            {
+                foreach (string name in backLaserFlipEnvironments)
+                {
+                    if (name == environmentName) { flip = true; break; }
+                }
+            }
+            FlipBackLasers = flip;
+        }
+
         public static event Action<LightingPropertyEventArgs> OnLightPropertiesChanged;
         public static event Action<LaserSpeedEvent, LightEventType> OnLaserRotationsChanged;
-        public static event Action OnStaticLightsChanged;
 
         private static EnvironmentColorPalette Colors => EnvironmentColorManager.CurrentColors;
         private static Color LightColor1 => BoostActive ? Colors.BoostLightColor1 : Colors.LightColor1;
@@ -78,7 +105,11 @@ namespace BeatSaber.Environment
         private static readonly MapElementList<LightEvent>.CheckInRangeDelegate lightInRange = e => e.Time <= EnvironmentClock.CurrentTime;
         private static readonly MapElementList<LaserSpeedEvent>.CheckInRangeDelegate laserSpeedInRange = e => e.Time <= EnvironmentClock.CurrentTime;
 
-        /// <summary>Wird jeden Frame von der EnvironmentDirector aufgerufen (Modus „Animiert").</summary>
+        /// <summary>Event list of the calm default layout (no events at all) - the args
+        /// carry a list for the Chroma handlers, so it must never be null.</summary>
+        private static readonly List<LightEvent> emptyEventList = new List<LightEvent>();
+
+        /// <summary>Called every frame by the EnvironmentDirector (mode "Animated").</summary>
         public static void UpdateLights()
         {
             if (StaticLights) return;
@@ -111,14 +142,14 @@ namespace BeatSaber.Environment
         }
 
         private static void UpdateLightEvent(LightEventType type, LightEvent lightEvent, LightEvent nextEvent,
-            MapElementList<LightEvent> events, int eventIndex)
+            List<LightEvent> events, int eventIndex)
         {
             Color eventColor = GetEventColor(lightEvent, nextEvent);
             LightingPropertyEventArgs eventArgs = lightPropertyEventArgs[(int)type];
+            eventArgs.type = type;
             eventArgs.eventList = events;
             eventArgs.lightEvent = lightEvent;
             eventArgs.nextEvent = nextEvent;
-            eventArgs.type = type;
             eventArgs.eventIndex = eventIndex;
             eventArgs.eventColor = eventColor;
             eventArgs.laserColor = GetLaserColor(eventColor);
@@ -170,8 +201,8 @@ namespace BeatSaber.Environment
         private static Color GetEventBaseColor(LightEvent lightEvent)
         {
             Color baseColor;
-            // Chroma: per-Event gesetzte Farbe hat Vorrang vor der Rot/Blau/Weiß-Semantik
-            // (Ausnahme „Off" ist immer transparent — siehe GetEventColor).
+            // Chroma: per-event color takes precedence over the red/blue/white semantics
+            // (exception "Off" is always transparent - see GetEventColor).
             if (lightEvent.HasCustomColor && lightEvent.Value != LightEventValue.Off)
             {
                 baseColor = lightEvent.CustomColor;
@@ -215,8 +246,12 @@ namespace BeatSaber.Environment
                 float t = transitionTime > 0f
                     ? Mathf.Clamp01((EnvironmentClock.CurrentTime - lightEvent.Time) / transitionTime)
                     : 1f;
+                // Chroma: the transition curve is per event (`customData.easing`) and may
+                // run through HSV instead of RGB (ArcViewer).
                 t = Easings.EasingFromType(lightEvent.TransitionEasing, t);
-                baseColor = Color.LerpUnclamped(baseColor, transitionColor, t);
+                baseColor = lightEvent.HsvLerp
+                    ? Easings.LerpHsv(baseColor, transitionColor, t)
+                    : Color.LerpUnclamped(baseColor, transitionColor, t);
             }
             return baseColor;
         }
@@ -248,7 +283,7 @@ namespace BeatSaber.Environment
             return baseColor;
         }
 
-        /// <summary>Ruhige Standardbeleuchtung (Modus „Default" bzw. Maps ohne Lightshow).</summary>
+        /// <summary>Calm default lighting (mode "Default" or maps without a lightshow).</summary>
         public static void SetStaticLayout()
         {
             var back = new LightEvent(0f, LightEventType.BackLasers, LightEventValue.BlueOn, 1f);
@@ -257,11 +292,11 @@ namespace BeatSaber.Environment
             var right = new LightEvent(0f, LightEventType.RightRotatingLasers, LightEventValue.RedOn, 1f);
             var center = new LightEvent(0f, LightEventType.CenterLights, LightEventValue.BlueOn, 1f);
 
-            UpdateLightEvent(LightEventType.BackLasers, back, null, new MapElementList<LightEvent>(), -1);
-            UpdateLightEvent(LightEventType.Rings, rings, null, new MapElementList<LightEvent>(), -1);
-            UpdateLightEvent(LightEventType.LeftRotatingLasers, left, null, new MapElementList<LightEvent>(), -1);
-            UpdateLightEvent(LightEventType.RightRotatingLasers, right, null, new MapElementList<LightEvent>(), -1);
-            UpdateLightEvent(LightEventType.CenterLights, center, null, new MapElementList<LightEvent>(), -1);
+            UpdateLightEvent(LightEventType.BackLasers, back, null, emptyEventList, -1);
+            UpdateLightEvent(LightEventType.Rings, rings, null, emptyEventList, -1);
+            UpdateLightEvent(LightEventType.LeftRotatingLasers, left, null, emptyEventList, -1);
+            UpdateLightEvent(LightEventType.RightRotatingLasers, right, null, emptyEventList, -1);
+            UpdateLightEvent(LightEventType.CenterLights, center, null, emptyEventList, -1);
 
             OnLaserRotationsChanged?.Invoke(null, LightEventType.LeftRotationSpeed);
             OnLaserRotationsChanged?.Invoke(null, LightEventType.RightRotationSpeed);
@@ -270,16 +305,16 @@ namespace BeatSaber.Environment
         }
 
         /// <summary>
-        /// Setzt die GLOBALEN Farben (Shader globals für Hintergrund/Reflexionen der
-        /// Bloomfog-Skybox und der Umgebungs-Shader): Ring- + Rückenlaser-Farbe, plus
-        /// dezente Nebel-Werte.
+        /// Sets the GLOBAL colors (shader globals for background/reflections of the
+        /// bloomfog skybox and the environment shaders): ring + back laser color, plus
+        /// subtle fog values.
         /// </summary>
         private static void ApplyGlobalTint()
         {
             Color rings = lightPropertyEventArgs[(int)LightEventType.Rings].eventColor;
             Color back = lightPropertyEventArgs[(int)LightEventType.BackLasers].eventColor;
-            // Fallback (z. B. Maps ohne Licht-Events): Grundpalette, damit der Hintergrund
-            // trotzdem gefärbt ist (nicht schwarz).
+            // Fallback (e.g. maps without light events): base palette so that the background
+            // is still colored (not black).
             if (rings.a <= 0.001f && back.a <= 0.001f)
             {
                 Color c1 = Colors.LightColor1, c2 = Colors.LightColor2;
@@ -288,10 +323,8 @@ namespace BeatSaber.Environment
             }
 
             float strength = BoostActive ? 0.9f : 0.6f;
-            Shader.SetGlobalColor("_EnvironmentTint", new Color(rings.r, rings.g, rings.b, rings.a * strength));
-            Shader.SetGlobalColor("_EnvironmentBackColor", new Color(back.r, back.g, back.b, back.a * strength));
 
-            // Hintergrundfarbe (Kamera-Clear) — dunkle Mischung aus Ring- + Rückenlaser-Farbe.
+            // Background color (camera clear) - dark mix of ring + back laser color.
             CurrentBackground = new Color(
                 (rings.r * rings.a + back.r * back.a) * 0.5f * strength,
                 (rings.g * rings.a + back.g * back.a) * 0.5f * strength,
@@ -299,7 +332,7 @@ namespace BeatSaber.Environment
                 1f);
         }
 
-        /// <summary>Aktuelle Hintergrundfarbe (Kamera-Clear) für den EnvironmentDirector.</summary>
+        /// <summary>Current background color (camera clear) for the EnvironmentDirector.</summary>
         public static Color CurrentBackground = new Color(0.015f, 0.015f, 0.02f, 1f);
 
         public static void UpdateLightParameters()
@@ -308,7 +341,7 @@ namespace BeatSaber.Environment
             else UpdateLights();
         }
 
-        // ---------- Aufbau je Song ----------
+        // ---------- Setup per song ----------
 
         public static void ClearEvents()
         {
@@ -324,10 +357,14 @@ namespace BeatSaber.Environment
         }
 
         /// <summary>
-        /// Befüllt die Event-Listen aus den geparsten Song-Daten (Beat-Saber-Typen).
+        /// Fills the event lists from the parsed song data (Beat Saber types).
+        /// `extras` carries the Chroma/Heck extras of each event (index aligned, entries may be
+        /// null) - lightID, nameFilter, easing/HSV, ring/laser parameters; see
+        /// <see cref="LightEventExtras"/>.
         /// </summary>
         public static void LoadEvents(List<LightEventType> types, List<float> beats,
             List<int> values, List<float> floatValues, List<bool> hasCustomColor, List<Color> customColors,
+            List<LightEventExtras> extras,
             List<float> boostBeats, List<bool> boostValues)
         {
             ClearEvents();
@@ -336,6 +373,8 @@ namespace BeatSaber.Environment
             {
                 var le = new LightEvent(beats[i], types[i], (LightEventValue)values[i],
                     i < floatValues.Count ? floatValues[i] : 1f);
+                if (extras != null && i < extras.Count) le.Extras = extras[i];
+                le.ApplyExtras();
                 if (hasCustomColor != null && i < hasCustomColor.Count && hasCustomColor[i]
                     && customColors != null && i < customColors.Count)
                 {
@@ -344,7 +383,12 @@ namespace BeatSaber.Environment
                 }
                 switch (types[i])
                 {
-                    case LightEventType.BackLasers: BackLaserEvents.Add(le); break;
+                    case LightEventType.BackLasers:
+                        // Dragons/FitBeat: their back lasers are wired the other way round,
+                        // so the event's red/blue is swapped (ArcViewer FlipBackLasers).
+                        if (FlipBackLasers) le.MirrorColor();
+                        BackLaserEvents.Add(le);
+                        break;
                     case LightEventType.Rings: RingEvents.Add(le); break;
                     case LightEventType.LeftRotatingLasers: LeftLaserEvents.Add(le); break;
                     case LightEventType.RightRotatingLasers: RightLaserEvents.Add(le); break;
@@ -356,11 +400,22 @@ namespace BeatSaber.Environment
                         var spin = new RingRotationEvent(le);
                         spin.SetDefaultSpeedAndProp(false);
                         EnvironmentRingManager.AllRingRotationEvents.Add(spin);
-                        var small = new RingRotationEvent(spin);
-                        EnvironmentRingManager.SmallRingRotationEvents.Add(small);
-                        var big = new RingRotationEvent(spin);
-                        big.SetDefaultSpeedAndProp(true);
-                        EnvironmentRingManager.BigRingRotationEvents.Add(big);
+
+                        // Chroma nameFilter: a spin may address ONLY the small or ONLY the big
+                        // rings. Without a filter it moves both (ArcViewer AddLightEvent).
+                        string filter = le.Extras != null ? le.Extras._nameFilter : null;
+                        EnvironmentLightParameters env = CurrentParameters;
+                        if (string.IsNullOrEmpty(filter) || ContainsName(env.SmallRingNameFilters, filter))
+                        {
+                            var small = new RingRotationEvent(spin);
+                            EnvironmentRingManager.SmallRingRotationEvents.Add(small);
+                        }
+                        if (string.IsNullOrEmpty(filter) || ContainsName(env.BigRingNameFilters, filter))
+                        {
+                            var big = new RingRotationEvent(spin);
+                            big.SetDefaultSpeedAndProp(true);
+                            EnvironmentRingManager.BigRingRotationEvents.Add(big);
+                        }
                         break;
                     }
                     case LightEventType.RingZoom:
@@ -391,13 +446,25 @@ namespace BeatSaber.Environment
             PopulateLaserRotationEventData();
             EnvironmentRingManager.PopulateRingEventData();
 
-            // Wie ArcViewer: JEDES Basis-Event (auch Ring-Spin 8/9, Laser-Speed 12/13)
-            // schaltet die Animation an — nicht nur die Farb-Events 0–4. Sonst bleiben
-            // Maps, die nur Ring-/Laser-Events haben, fälschlich starr.
-            bool hasEvents = types.Count > 0;
+            // Like ArcViewer: EVERY base event (also ring spin 8/9, laser speed 12/13)
+            // turns the animation on - not only the color events 0-4. Otherwise
+            // maps that only have ring/laser events would remain wrongly static.
+            // Count only types the switch above actually handles: unsupported /
+            // environment-specific types (e.g. Billie versions) are silently dropped;
+            // a map made ONLY of those must still fall back to the static lighting
+            // instead of being treated as "animated" and left pitch-dark.
+            bool hasEvents = HandledEventCount > 0;
             StaticLights = !hasEvents;
             if (StaticLights) UpdateLightParameters();
         }
+
+        /// <summary>Number of events the dispatcher above actually stored (all event
+        /// types WITHOUT a case are dropped there).</summary>
+        private static int HandledEventCount =>
+            BackLaserEvents.Count + RingEvents.Count + LeftLaserEvents.Count +
+            RightLaserEvents.Count + CenterLightEvents.Count + LeftLaserSpeedEvents.Count +
+            RightLaserSpeedEvents.Count + EnvironmentRingManager.AllRingRotationEvents.Count +
+            EnvironmentRingManager.RingZoomEvents.Count;
 
         private static void PopulateLaserRotationEventData()
         {
@@ -420,15 +487,29 @@ namespace BeatSaber.Environment
             StaticLights = true;
             _boostActive = false;
         }
+
+        /// <summary>true when `name` is one of the (rarely used) Chroma ring name filters.</summary>
+        private static bool ContainsName(string[] names, string name)
+        {
+            if (names == null || name == null) return false;
+            for (int i = 0; i < names.Length; i++)
+                if (names[i] == name) return true;
+            return false;
+        }
     }
 
     public class LightingPropertyEventArgs
     {
-        public MapElementList<LightEvent> eventList;
+        public LightEventType type;
+
+        /// <summary>Event list of this type + the index of the current event: the Chroma
+        /// handlers use them to find the event that actually addresses their lightID
+        /// (ArcViewer LightingPropertyEventArgs).</summary>
+        public List<LightEvent> eventList;
         public LightEvent lightEvent;
         public LightEvent nextEvent;
-        public LightEventType type;
         public int eventIndex;
+
         public Color eventColor;
         public Color laserColor;
         public Color glowColor;

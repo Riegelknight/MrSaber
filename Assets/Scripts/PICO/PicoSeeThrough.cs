@@ -135,7 +135,7 @@ namespace PICO
             cam.backgroundColor = seethrough ? new Color(0f, 0f, 0f, 0f) : new Color(0f, 0f, 0f, 1f);
             // HDR nur außerhalb des Passthrough: PICO verlangt beim Seethrough HDR AUS;
             // in Default/Animiert bringt HDR das Bloom-Glühen der emissiven Umgebung.
-            cam.allowHDR = !seethrough;
+            cam.allowHDR = false;   // main camera always LDR (EnvironmentDirector.SetCameraClear); only the bloomfog capture is HDR
         }
 
         /// <summary>

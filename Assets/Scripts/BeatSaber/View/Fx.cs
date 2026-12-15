@@ -1,23 +1,23 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
-// `System` wird nur für Func<> gebraucht; `Object` muss explizit UnityEngine.Object
-// bleiben (Unity-API-Aufrufe wie Object.Instantiate/Object.DontDestroyOnLoad).
+// `System` is only needed for Func<>; `Object` must remain explicitly UnityEngine.Object
+// (Unity API calls like Object.Instantiate/Object.DontDestroyOnLoad).
 using Object = UnityEngine.Object;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Gecachte, gepoolte Partikel-Effekte: Schnitt-Funken (richtungstreu), Minen-
-    /// Explosionen, Noten-Spawn-Partikel (Prefabs) und Wand-Kontakt-Funken.
+    /// Cached, pooled particle effects: cut sparks (direction-true), mine
+    /// explosions, note spawn particles (prefabs) and wall contact sparks.
     /// </summary>
     public static class Fx
     {
         private sealed class Pool
         {
-            /// <summary>Erzeugt die Vorlage für code-gebaute Systeme (null = Prefab laden).</summary>
+            /// <summary>Creates the template for code-built systems (null = load prefab).</summary>
             public Func<GameObject> Factory;
-            /// <summary>Vorlage (geladenes Prefab ODER von der Factory gebaut).</summary>
+            /// <summary>Template (loaded prefab OR built by the factory).</summary>
             public GameObject Prefab;
             public readonly Stack<GameObject> Free = new();
         }
@@ -35,26 +35,26 @@ namespace BeatSaber
         private static FxRunner _runner;
         private static MaterialPropertyBlock _colorBlock;
 
-        // Poolschlüssel der code-gebauten Systeme.
+        // Pool keys of the code-built systems.
         private const string SparkRedKey = "BuiltSparksRed";
         private const string SparkBlueKey = "BuiltSparksBlue";
-        private const float MineLifetimeMin = 0.22f, MineLifetimeMax = 0.32f; // s (kurz & scharf)
-        private const float MineSizeMin = 0.55f, MineSizeMax = 0.68f;         // m Startdurchmesser
-        private const float MineGrow = 1.4f;                                 // Endfaktor (nur größer)
-        private const float MineSpinSpeed = 1.4f;                            // rad/s Eigendrehung
-        private const int MineSeedRange = 60;                                // Zufalls-Seed je Explosion
-        private const int MinePoolMax = 12;                                  // Pool-Obergrenze der 3D-Bälle
+        private const float MineLifetimeMin = 0.22f, MineLifetimeMax = 0.32f; // s (short & sharp)
+        private const float MineSizeMin = 0.55f, MineSizeMax = 0.68f;         // m start diameter
+        private const float MineGrow = 1.4f;                                 // end factor (only larger)
+        private const float MineSpinSpeed = 1.4f;                            // rad/s self-rotation
+        private const int MineSeedRange = 60;                                // random seed per explosion
+        private const int MinePoolMax = 12;                                  // pool upper limit of the 3D balls
 
-        /// <summary>Funken am Schnittpunkt — RICHTUNG = Schwunggeschwindigkeit der
-        /// Klingenspitze PLUS ein Vorwärts-Anteil (`roomForward` — der Stoß fliegt immer
-        /// ein Stück in den Raum hinein, nicht rein quer). Gestreckte, DÜNNE Streaks,
-        /// kaum Gravitation. Kein Schwung → Richtung zum Spieler als Fallback.</summary>
+        /// <summary>Sparks at the intersection point - DIRECTION = swing velocity of the
+        /// blade tip PLUS a forward component (`roomForward` - the burst always flies
+        /// a bit into the room, not purely sideways). Stretched, THIN streaks,
+        /// barely any gravity. No swing -> direction toward the player as fallback.</summary>
         public static void PlayHit(Vector3 worldPosition, SaberSide side,
             Vector3 swingVelocity, Vector3 roomForward, float scale = 1f)
         {
             bool red = side == SaberSide.Left;
             Vector3 dir = swingVelocity.sqrMagnitude > 1e-6f ? swingVelocity.normalized : Vector3.back;
-            // Vorwärts-Anteil (Raum-vorwärts) — „immer ein bisschen mehr nach vorne als gerade".
+            // Forward component (room-forward) - "always a bit more forward than straight".
             dir += roomForward.normalized * GameConfig.SparkForwardBias;
             if (dir.sqrMagnitude < 1e-6f) dir = Vector3.back;
             Quaternion rot = Quaternion.LookRotation(dir.normalized, Vector3.up);
@@ -79,9 +79,9 @@ namespace BeatSaber
         private const int ContactChannelWallRight = 1;
         private const int ContactChannelClash = 2;
 
-        /// <summary>Wand-Funken (anhaltend): EIN System pro Hand, folgt der Eintrittsstelle
-        /// der Klinge in die Wand, solange der Kontakt besteht. `active=false` stoppt nur
-        /// die Emission — die bereits ausgestoßenen Funken fallen weiter aus.</summary>
+        /// <summary>Wall sparks (persistent): ONE system per hand, follows the entry point
+        /// of the blade into the wall as long as the contact exists. `active=false` only stops
+        /// the emission - the sparks already emitted keep falling out.</summary>
         public static void SetWallContact(SaberSide side, bool active, Vector3 worldPosition, float scale)
         {
             int channel = side == SaberSide.Left ? ContactChannelWallLeft : ContactChannelWallRight;
@@ -90,15 +90,15 @@ namespace BeatSaber
             UpdateContact(em, active, worldPosition, scale);
         }
 
-        /// <summary>Schwert-Clash (anhaltend): EINE weiße Fontäne an der Berührungsstelle
-        /// beider Klingen, solange die Schwerter aufeinanderliegen.</summary>
+        /// <summary>Sword clash (persistent): ONE white fountain at the contact point
+        /// of both blades as long as the swords rest on each other.</summary>
         public static void SetClashContact(bool active, Vector3 worldPosition, float scale)
         {
             var em = EnsureContact(ContactChannelClash, GameConfig.ClashSparkColor);
             UpdateContact(em, active, worldPosition, scale);
         }
 
-        /// <summary>Stoppt alle Kontakt-Funken sofort (Song-/Menü-Wechsel): Reste fallen aus.</summary>
+        /// <summary>Stops all contact sparks immediately (song/menu change): leftovers fall out.</summary>
         public static void StopAllContacts()
         {
             foreach (var kv in _contactSparks)
@@ -137,19 +137,19 @@ namespace BeatSaber
                 GameConfig.ContactSparkSpeedMin, GameConfig.ContactSparkSpeedMax);
             main.startSize = new ParticleSystem.MinMaxCurve(
                 GameConfig.ContactSparkSizeMin, GameConfig.ContactSparkSizeMax);
-            main.startColor = Color.white; // Ton kommt über _Color (MPB)
-            main.gravityModifier = GameConfig.ContactSparkGravity; // erst radial sprühen, dann runterziehen
+            main.startColor = Color.white; // tint comes via _Color (MPB)
+            main.gravityModifier = GameConfig.ContactSparkGravity; // first spray radially, then pull down
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
             main.maxParticles = 400;
 
             var emission = ps.emission;
-            emission.rateOverTime = GameConfig.WallSparkRate; // Daueremission statt Burst
+            emission.rateOverTime = GameConfig.WallSparkRate; // continuous emission instead of burst
             emission.SetBursts(new ParticleSystem.Burst[0]);
 
             var shape = ps.shape;
             shape.enabled = true;
-            shape.shapeType = ParticleSystemShapeType.Sphere; // alle Richtungen, nicht nur hoch
+            shape.shapeType = ParticleSystemShapeType.Sphere; // all directions, not only up
             shape.radius = 0.03f;
             shape.radiusThickness = 1f;
 
@@ -163,7 +163,7 @@ namespace BeatSaber
 
             ConfigureSparkRenderer(go, 1.0f, 0.05f);
 
-            // HDR-Farbe je Kanal (additiver Spark-Shader, MPB) — dauerhaft für diesen Emitter.
+            // HDR color per channel (additive spark shader, MPB) - permanent for this emitter.
             var block = new MaterialPropertyBlock();
             block.SetColor("_Color", color);
             var pr = go.GetComponent<ParticleSystemRenderer>();
@@ -190,7 +190,7 @@ namespace BeatSaber
             else if (em.Active)
             {
                 em.Active = false;
-                // Nur die Emission stoppen — bereits ausgestoßene Funken fallen aus.
+                // Only stop the emission - already emitted sparks keep falling out.
                 em.Ps.Stop(true, ParticleSystemStopBehavior.StopEmitting);
             }
         }
@@ -198,7 +198,7 @@ namespace BeatSaber
         public static void PlayMineExplosion(Vector3 worldPosition, float scale = 1f)
         {
             var mat = MineFireballMaterial();
-            if (mat == null) return; // Shader fehlt: Effekt entfällt (kein Fehler)
+            if (mat == null) return; // shader missing: effect is omitted (no error)
 
             GameObject go = _mineFree.Count > 0 ? _mineFree.Pop() : CreateMineFireball();
             var t = go.transform;
@@ -215,8 +215,8 @@ namespace BeatSaber
                 GameConfig.MineFlashColor);
         }
 
-        /// <summary>Spawn-Partikel einer Note an ihrer Erscheinungsposition (Rot = links).
-        /// Referenz-Prefabs (ParticleSpawnL/R), Rotation −90° X — bewusst UNVERÄNDERT.</summary>
+        /// <summary>Spawn particles of a note at its appearance position (red = left).
+        /// Reference prefabs (ParticleSpawnL/R), rotation -90° X - deliberately UNCHANGED.</summary>
         public static void PlayNoteSpawn(Vector3 worldPosition, bool red, float scale = 1f)
         {
             PlayPrefab(
@@ -226,7 +226,7 @@ namespace BeatSaber
         }
 
         // ==================================================================
-        // Code-gebaute Einmal-Stöße (Funken / Minen-Explosion)
+        // Code-built one-shot bursts (sparks / mine explosion)
         // ==================================================================
 
         private static void PlayBuilt(string key, Vector3 position, Quaternion rotation,
@@ -234,14 +234,26 @@ namespace BeatSaber
         {
             EnsureRunner();
             Pool pool = PoolFor(key, factory);
-            GameObject go = pool.Free.Count > 0 ? pool.Free.Pop() : Object.Instantiate(pool.Prefab);
+            GameObject go;
+            if (pool.Free.Count > 0)
+            {
+                go = pool.Free.Pop();
+            }
+            else
+            {
+                go = Object.Instantiate(pool.Prefab);
+                // Clones must survive scene loads exactly like the DDOL templates -
+                // otherwise the pool stacks later hold destroyed objects and
+                // ReleaseDue()/Pop() touch destroyed references.
+                if (go.scene.IsValid()) Object.DontDestroyOnLoad(go);
+            }
             var t = go.transform;
             t.SetPositionAndRotation(position, rotation);
             t.localScale = Vector3.one * Mathf.Max(0.01f, scale);
             go.SetActive(true);
 
-            // HDR-Farbe je Stoß (additiver Spark-Shader, MPB je Instanz) — die Vorlage
-            // hat genau EINEN Renderer (ParticleSystemRenderer am Root).
+            // HDR color per burst (additive spark shader, MPB per instance) - the template
+            // has exactly ONE renderer (ParticleSystemRenderer at the root).
             if (_colorBlock == null) _colorBlock = new MaterialPropertyBlock();
             _colorBlock.SetColor("_Color", color);
             var pr = go.GetComponent<ParticleSystemRenderer>();
@@ -258,8 +270,8 @@ namespace BeatSaber
             _active.Add(entry);
         }
 
-        /// <summary>Funken-Vorlage: EIN Burst entlang +Z (Schwungrichtung), gestreckte
-        /// Billboard-Streaks, fast schwerelos, HDR-Farbe über den Spark-Shader.</summary>
+        /// <summary>Spark template: ONE burst along +Z (swing direction), stretched
+        /// billboard streaks, almost weightless, HDR color via the spark shader.</summary>
         private static GameObject CreateSparkTemplate()
         {
             var go = new GameObject("CutSparks");
@@ -275,7 +287,7 @@ namespace BeatSaber
                 GameConfig.SparkSpeedMin, GameConfig.SparkSpeedMax);
             main.startSize = new ParticleSystem.MinMaxCurve(
                 GameConfig.SparkSizeMin, GameConfig.SparkSizeMax);
-            main.startColor = Color.white; // Ton kommt je Stoß über _Color (MPB)
+            main.startColor = Color.white; // tint comes per burst via _Color (MPB)
             main.gravityModifier = GameConfig.SparkGravity;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
@@ -320,8 +332,8 @@ namespace BeatSaber
             return go;
         }
 
-        /// <summary>Prozedurale UV-Kugel (Radius 0,5) — das Volumen der 3D-Explosion. Der Shader
-        /// ist unlit, daher nur Vertices/Dreiecke nötig (keine Normalen/UVs). EIN Mesh, gecacht.</summary>
+        /// <summary>Procedural UV sphere (radius 0.5) - the volume of the 3D explosion. The shader
+        /// is unlit, so only vertices/triangles are needed (no normals/UVs). ONE mesh, cached.</summary>
         private static Mesh _mineSphere;
 
         private static Mesh MineSphereMesh()
@@ -333,7 +345,7 @@ namespace BeatSaber
             int vi = 0;
             for (int st = 0; st <= stacks; st++)
             {
-                float phi = (float)st / stacks * Mathf.PI;   // 0 … π (Pol zu Pol)
+                float phi = (float)st / stacks * Mathf.PI;   // 0 ... pi (pole to pole)
                 float y = Mathf.Cos(phi) * 0.5f;
                 float r = Mathf.Sin(phi) * 0.5f;
                 for (int sl = 0; sl <= slices; sl++)
@@ -361,8 +373,8 @@ namespace BeatSaber
             return mesh;
         }
 
-        // Gepoolte 3D-Feuerbälle (KEIN ParticleSystem): die MonoBehaviour verwaltet Lebenszeit,
-        // Wachstum und Ausfaden selbst und gibt das Objekt hier zurück.
+        // Pooled 3D fireballs (NO ParticleSystem): the MonoBehaviour manages lifetime,
+        // growth and fading itself and returns the object here.
         private static readonly Stack<GameObject> _mineFree = new();
 
         private static void ReleaseMine(GameObject go)
@@ -372,9 +384,9 @@ namespace BeatSaber
             else Object.Destroy(go);
         }
 
-        /// <summary>Animiert EINE 3D-Gas-Explosion: wächst monoton (wird NIE kleiner), fadet am
-        /// Ende weich aus und dreht langsam (gasig). Seed + Zufallsparameter machen jede Explosion
-        /// etwas anders. HDR-Tint + _Fade/_Seed werden je Instanz über MPB gesetzt.</summary>
+        /// <summary>Animates ONE 3D gas explosion: grows monotonically (NEVER gets smaller), fades
+        /// out softly at the end and rotates slowly (gaseous). Seed + random parameters make each explosion
+        /// somewhat different. HDR tint + _Fade/_Seed are set per instance via MPB.</summary>
         public sealed class MineFireballFx : MonoBehaviour
         {
             private MeshRenderer _mr;
@@ -414,14 +426,14 @@ namespace BeatSaber
                     return;
                 }
 
-                // Wachstum: sehr schnell am Anfang (scharfer Knall), monoton steigend
-                // (0 → 1) → KEIN Schrumpfen.
+                // Growth: very fast at the beginning (sharp bang), monotonically increasing
+                // (0 -> 1) -> NO shrinking.
                 float u = 1f - t;
                 float e = 1f - u * u * u;
                 transform.localScale = Vector3.one * (_size0 * Mathf.Lerp(1f, _grow, e));
                 transform.Rotate(0f, 0f, _spin * Mathf.Rad2Deg * Time.deltaTime, Space.Self);
 
-                // Kurz voll, dann schnell ausfaden (kürzer/schärfer).
+                // Briefly full, then fade quickly (shorter/sharper).
                 float fade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((t - 0.1f) / 0.8f));
                 _mpb.SetFloat("_Fade", fade);
                 _mr.SetPropertyBlock(_mpb);
@@ -430,21 +442,21 @@ namespace BeatSaber
 
         private static Material _mineFireballMat;
 
-        /// <summary>Gemeinsames Material der 3D-Explosion (additiver Volumen-Shader
-        /// `BeatSaber/MineFireball`; HDR-Tint + _Fade/_Seed je Instanz über MPB). Fehlt der
-        /// Shader, entfällt der Effekt sauber (kein Fehler).</summary>
+        /// <summary>Shared material of the 3D explosion (additive volume shader
+        /// `BeatSaber/MineFireball`; HDR tint + _Fade/_Seed per instance via MPB). If the
+        /// shader is missing, the effect is cleanly omitted (no error).</summary>
         private static Material MineFireballMaterial()
         {
             if (_mineFireballMat != null) return _mineFireballMat;
-            var shader = Resources.Load<Shader>("BeatSaber/MineFireball");
-            if (shader == null) shader = Shader.Find("BeatSaber/MineFireball");
+            var shader = Resources.Load<Shader>("QuestSaber/MineFireball");
+            if (shader == null) shader = Shader.Find("QuestSaber/MineFireball");
             if (shader == null) return null;
             _mineFireballMat = new Material(shader);
             return _mineFireballMat;
         }
 
-        /// <summary>Renderer der Einmal-Stöße: gestreckte Billboards entlang der
-        /// Partikelgeschwindigkeit (= Bewegungs-Streaks, kein Fontänen-Wurf).</summary>
+        /// <summary>Renderer of the one-shot bursts: stretched billboards along the
+        /// particle velocity (= motion streaks, no fountain toss).</summary>
         private static void ConfigureSparkRenderer(GameObject go, float lengthScale, float velocityScale)
         {
             var render = go.GetComponent<ParticleSystemRenderer>();
@@ -454,12 +466,12 @@ namespace BeatSaber
             render.maxParticleSize = 0.5f;
             render.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             render.receiveShadows = false;
-            var shader = Resources.Load<Shader>("BeatSaber/Spark");
+            var shader = Resources.Load<Shader>("QuestSaber/Spark");
             render.sharedMaterial = new Material(shader != null ? shader : Shader.Find("Sprites/Default"));
         }
 
-        /// <summary>Alpha-Fade 1 → 0 über die Lebenszeit (Farbe bleibt weiß — der Ton
-        /// kommt vom HDR-_Color des Shaders).</summary>
+        /// <summary>Alpha fade 1 -> 0 over the lifetime (color stays white - the tint
+        /// comes from the shader's HDR _Color).</summary>
         private static Gradient FadeGradient()
         {
             var g = new Gradient();
@@ -480,31 +492,42 @@ namespace BeatSaber
 
         private static AnimationCurve ShrinkCurve(float endScale)
         {
-            // 1 → endScale über die Lebenszeit (Streaks schrumpfen statt zu wachsen).
+            // 1 -> endScale over the lifetime (streaks shrink instead of growing).
             return new AnimationCurve(
                 new Keyframe(0f, 1f),
                 new Keyframe(1f, endScale));
         }
 
         // ==================================================================
-        // Referenz-Prefab-Pfad (Spawn-Partikel)
+        // Reference prefab path (spawn particles)
         // ==================================================================
 
         private static void PlayPrefab(string resourcePath, Vector3 worldPosition, float scale)
         {
             Pool pool = PoolFor(resourcePath, null);
-            if (pool.Prefab == null) return; // Assets fehlen: Effekt entfällt (kein Fehler)
+            if (pool.Prefab == null) return; // assets missing: effect is omitted (no error)
 
             EnsureRunner();
 
-            GameObject go = pool.Free.Count > 0 ? pool.Free.Pop() : Object.Instantiate(pool.Prefab);
+            GameObject go;
+            if (pool.Free.Count > 0)
+            {
+                go = pool.Free.Pop();
+            }
+            else
+            {
+                go = Object.Instantiate(pool.Prefab);
+                // Same DDOL-requirement as the code-built path: pooled clones must
+                // survive scene loads or the pool ends up holding destroyed objects.
+                if (go.scene.IsValid()) Object.DontDestroyOnLoad(go);
+            }
             var t = go.transform;
             t.SetPositionAndRotation(worldPosition, GameConfig.ParticleRotation);
             t.localScale = Vector3.one * Mathf.Max(0.01f, scale);
             go.SetActive(true);
 
-            // Prefabs sind looping-Systeme: erst stoppen+leeren (setzt die Simulationszeit
-            // zurück, damit auch ein Burst bei t=0 erneut ausgelöst wird), dann abspielen.
+            // Prefabs are looping systems: first stop+clear (resets the simulation time
+            // so that a burst at t=0 is triggered again), then play.
             var ps = go.GetComponent<ParticleSystem>();
             float hold;
             if (ps != null)
@@ -515,7 +538,7 @@ namespace BeatSaber
             }
             else
             {
-                hold = 1f; // Sicherheitsnetz, falls das Prefab kein ParticleSystem am Root hat
+                hold = 1f; // safety net in case the prefab has no ParticleSystem at the root
             }
 
             var entry = _activeSpare.Count > 0 ? _activeSpare.Pop() : new Active();
@@ -526,14 +549,14 @@ namespace BeatSaber
         }
 
         // ==================================================================
-        // Pools/Rückgabe
+        // Pools/return
         // ==================================================================
 
         private static Pool PoolFor(string key, Func<GameObject> factory)
         {
             if (_pools.TryGetValue(key, out var pool))
             {
-                // Vorlage nachziehen (code-gebaut): beim ersten Play erzeugen.
+                // Pull the template (code-built): create on first Play.
                 if (pool.Prefab == null && pool.Factory != null)
                 {
                     pool.Prefab = pool.Factory();
@@ -565,7 +588,7 @@ namespace BeatSaber
             _runner = go.AddComponent<FxRunner>();
         }
 
-        /// <summary>Gibt fällige Effekte zurück in ihren Pool (läuft im FxRunner-Update).</summary>
+        /// <summary>Returns due effects back to their pool (runs in the FxRunner Update).</summary>
         private static void ReleaseDue()
         {
             float now = Time.time;
@@ -577,7 +600,7 @@ namespace BeatSaber
                 entry.Go.SetActive(false);
                 _active.RemoveAt(i);
 
-                // Pool begrenzen (wie die Referenz: maximal 8 je Effekt)
+                // Limit the pool (as in the reference: at most 8 per effect)
                 if (entry.Pool.Free.Count < GameConfig.ParticlePoolMaxSize)
                     entry.Pool.Free.Push(entry.Go);
                 else

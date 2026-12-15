@@ -1,27 +1,27 @@
 // ==============================================================================
-//  LaserDataHandler — GPU-Laser-/Occlusion-Buffer für die Umgebungs-Shader.
+//  LaserDataHandler - GPU laser/occlusion buffer for the environment shaders.
 // ==============================================================================
-//  Port von ArcViewers LaserDataHandler (GUID-treu, daher dieselbe Datei).
-//  Sammelt jeden Frame die Licht-Emitter (LightHandler) und Occlusion-Marker
-//  der geladenen Umgebung und schreibt sie in Shader-Globals:
+//  Port of ArcViewer's LaserDataHandler (GUID-faithful, hence the same file).
+//  Collects every frame the light emitters (LightHandler) and occlusion markers
+//  of the loaded environment and writes them into shader globals:
 //    _LaserColors/_LaserOrigins/_LaserDirections/_LaserFalloffInfos
 //    _OcclusionColors/_OcclusionOrigins/_OcclusionDirections/_OcclusionFalloffInfos
-//  Diese Arrays liest der DiffusePlatformShader für die weiche Umgebungs-
-//  Beleuchtung durch die Laserstrahlen.
+//  These arrays are read by the DiffusePlatformShader for the soft environment
+//  lighting through the laser beams.
 //
-//  WICHTIG (Drehung): Es werden WELT-Positionen der Transforms übergeben.
-//  Da die gesamte Umgebung (auch die Licht-Emitter) unter dem Raum-Anker
-//  (_root) hängt, drehen sich Position und Richtung automatisch mit dem Raum —
-//  der Shader rechnet in denselben Weltkoordinaten. Es ist also KEINE
-//  zusätzliche Umrechnung nötig, solange nichts aus der Hierarchie fällt.
+//  IMPORTANT (rotation): WORLD positions of the transforms are passed.
+//  Since the whole environment (including the light emitters) hangs under the room anchor
+//  (_root), position and direction rotate automatically with the room -
+//  the shader computes in the same world coordinates. So NO
+//  additional conversion is required, as long as nothing falls out of the hierarchy.
 //
-//  Die serialisierten Felder (lasers/occlusionMarkers) kommen aus den
-//  ArcViewer-Szenen und binden auf unsere LightHandler/OcclusionMarker.
+//  The serialized fields (lasers/occlusionMarkers) come from the
+//  ArcViewer scenes and bind to our LightHandler/OcclusionMarker.
 // ==============================================================================
 using System;
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class LaserDataHandler : MonoBehaviour
     {
@@ -41,9 +41,14 @@ namespace BeatSaber.Environment
         private Vector4[] occlusionDirections;
         private Vector4[] occlusionFalloffInfos;
 
+        // World pose at the last full buffer build (see LateUpdate for why it is tracked).
+        private Vector3 _lastWorldPos;
+        private Quaternion _lastWorldRot;
+        private Vector3 _lastWorldScale;
+
         private void UpdateLaserBuffer(bool forceUpdate = false)
         {
-            // ArcViewer hat hier eine Einstellungs-Kopplung; wir halten es fest.
+            // ArcViewer has a settings coupling here; we keep it fixed.
             const float brightnessMult = 1f;
 
             if (laserColors == null || laserColors.Length != MaxLasers)
@@ -54,11 +59,11 @@ namespace BeatSaber.Environment
                 laserFalloffInfos = new Vector4[MaxLasers];
 
                 if (lasers != null && lasers.Length > MaxLasers)
-                    Debug.Log($"[BeatSaber] {lasers.Length} Licht-Emitter vorhanden — nur " +
-                              $"die ersten {MaxLasers} werden in den Shader-Buffer übernommen.");
+                    Debug.Log($"[QuestSaber] {lasers.Length} light emitters present - only " +
+                              $"the first {MaxLasers} are taken into the shader buffer.");
             }
 
-            if (lasers == null) return; // keine Szenen-Bindung -> alles bleibt dunkel
+            if (lasers == null) return; // no scene binding -> everything stays dark
 
             bool dirty = false;
             for (int i = 0; i < MaxLasers; i++)
@@ -93,7 +98,7 @@ namespace BeatSaber.Environment
 
                 laserFalloffInfos[i] = new Vector4
                 {
-                    x = Mathf.Abs(lightTransform.lossyScale.y) / 2f, // halbe Länge
+                    x = Mathf.Abs(lightTransform.lossyScale.y) / 2f, // half length
                     y = lightHandler.diffuseBrightnessCap,
                     z = lightHandler.diffuseFalloff,
                     w = lightHandler.diffuseFalloffSteepness
@@ -122,8 +127,8 @@ namespace BeatSaber.Environment
                 occlusionFalloffInfos = new Vector4[MaxOcclusions];
 
                 if (occlusionMarkers != null && occlusionMarkers.Length > MaxOcclusions)
-                    Debug.Log($"[BeatSaber] {occlusionMarkers.Length} Occlusion-Marker vorhanden — nur " +
-                              $"die ersten {MaxOcclusions} werden übernommen.");
+                    Debug.Log($"[QuestSaber] {occlusionMarkers.Length} occlusion markers present - only " +
+                              $"the first {MaxOcclusions} are taken over.");
             }
 
             if (occlusionMarkers == null) return;
@@ -182,16 +187,40 @@ namespace BeatSaber.Environment
 
         private void LateUpdate()
         {
-            UpdateLaserBuffer();
-            UpdateOcclusionBuffer();
+            // The room can be yawed (stick), moved (depth follow) or scaled at runtime.
+            // The LightHandler Dirty flags only cover COLOR changes - world-space
+            // origins/directions that moved with the room pose would stay stale in the
+            // shader buffers, so the diffuse glow sat in the old position while the
+            // visible lasers had already rotated. Rebuild fully when this transform's
+            // world pose changed (it hangs inside the room hierarchy).
+            bool moved =
+                _lastWorldPos != transform.position ||
+                _lastWorldRot != transform.rotation ||
+                _lastWorldScale != transform.lossyScale;
+            if (moved)
+            {
+                UpdateLaserBuffer(true);
+                UpdateOcclusionBuffer(true);
+                _lastWorldPos = transform.position;
+                _lastWorldRot = transform.rotation;
+                _lastWorldScale = transform.lossyScale;
+            }
+            else
+            {
+                UpdateLaserBuffer();
+                UpdateOcclusionBuffer();
+            }
         }
 
         private void OnEnable()
         {
+            _lastWorldPos = transform.position;
+            _lastWorldRot = transform.rotation;
+            _lastWorldScale = transform.lossyScale;
             UpdateLaserBuffer(true);
             UpdateOcclusionBuffer(true);
-            Debug.Log($"[BeatSaber] LaserDataHandler aktiv: {lasers?.Length ?? 0} Laser, " +
-                      $"{occlusionMarkers?.Length ?? 0} Occlusion-Marker gebunden.");
+            Debug.Log($"[QuestSaber] LaserDataHandler active: {lasers?.Length ?? 0} lasers, " +
+                      $"{occlusionMarkers?.Length ?? 0} occlusion markers bound.");
         }
     }
 }

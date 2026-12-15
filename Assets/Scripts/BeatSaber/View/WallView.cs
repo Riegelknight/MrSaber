@@ -1,14 +1,14 @@
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Eine Wand (_obstacle): bewegt sich wie eine Note zum Spieler, blockiert per
-    /// Headset-Kollision (Combo-Reset). Art 0 = volle Wand, Art 1 = Kauer-Wand.
-    /// Optik wie im Referenz-Viewer ArcViewer: halbtransparenter Block mit leuchtenden
-    /// Kanten (Körper- und Kanten-Shader von dort, keine Texturen).
+    /// A wall (_obstacle): moves toward the player like a note, blocks via
+    /// headset collision (combo reset). Type 0 = full wall, type 1 = crouch wall.
+    /// Look as in the reference viewer ArcViewer: semi-transparent block with glowing
+    /// edges (body and edge shaders from there, no textures).
     /// </summary>
-    [DefaultExecutionOrder(-100)] // Positions-Update VOR GameManager.Update (Kopf-Test)
+    [DefaultExecutionOrder(-100)] // position update BEFORE GameManager.Update (head test)
     public sealed class WallView : MonoBehaviour
     {
         public ObstacleModel Obs { get; private set; }
@@ -16,22 +16,22 @@ namespace BeatSaber
         public bool HeadAlreadyHit { get; set; }
 
         private bool _moving;
-        private float _length;           // Länge in Bewegungsrichtung (Basis-Einheiten)
-        private float _njs;              // Map-Tempo (Basis-Einheiten/s)
-        private float _hitTime;          // Start-Beat der Wand in Lied-Sekunden
-        private float _rawBottom;        // Unterkante der Wand (Roh-Map-Wert; 0 = auf dem Boden)
-        private float _rawHeight;        // Höhe der Wand (Roh-Map-Wert)
-        private bool _isFloorWall;       // true = Unterkante 0 (bodenständig, folgt der Feldhöhe NICHT)
-        private Transform _edges;        // Kantenhülle (Gegenskalierung der Höhe)
-        private bool _geomApplied;       // Geometrie schon gesetzt? (spart Per-Frame-Writes)
-        private float _geomFieldHeight;  // zuletzt angewandte „Feldhöhe"
+        private float _length;           // length in movement direction (base units)
+        private float _njs;              // map tempo (base units/s)
+        private float _hitTime;          // start beat of the wall in song seconds
+        private float _rawBottom;        // bottom edge of the wall (raw map value; 0 = on the floor)
+        private float _rawHeight;        // height of the wall (raw map value)
+        private bool _isFloorWall;       // true = bottom edge 0 (floor-standing, does NOT follow the field height)
+        private Transform _edges;        // edge shell (inverse scaling of the height)
+        private bool _geomApplied;       // geometry already set? (saves per-frame writes)
+        private float _geomFieldHeight;  // last applied "field height"
 
         /// <summary>
-        /// Baut die Wand visuell + physikalisch auf. <paramref name="width"/> und
-        /// <paramref name="height"/> sind Basis-Einheiten (Raster), <paramref name="length"/>
-        /// die gestreckte Wandlänge in Bewegungsrichtung (Dauer × NJS). <paramref name="rawBottom"/>
-        /// ist die Unterkante aus der Map (0 = auf dem Spielboden). Die „Feldhöhe" verschiebt alles
-        /// nach oben; bodenständige Wände werden bis zum Boden verlängert.
+        /// Builds the wall visually + physically. <paramref name="width"/> and
+        /// <paramref name="height"/> are base units (grid), <paramref name="length"/>
+        /// the stretched wall length in movement direction (duration × NJS). <paramref name="rawBottom"/>
+        /// is the bottom edge from the map (0 = on the play floor). The "field height" shifts everything
+        /// upward; floor-standing walls are extended down to the floor.
         /// </summary>
         public static WallView Create(
             ObstacleModel obs, Vector3 position, Transform parent,
@@ -42,21 +42,21 @@ namespace BeatSaber
             go.name = "Wall";
             go.layer = GameConfig.WallLayer;
             go.transform.SetParent(parent, false);
-            go.transform.localPosition = position; // Y korrigiert gleich ApplyVerticalGeometry
+            go.transform.localPosition = position; // Y is corrected right after by ApplyVerticalGeometry
 
             var renderer = go.GetComponent<MeshRenderer>();
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             var cubeMesh = go.GetComponent<MeshFilter>().sharedMesh;
 
-            // Wandgröße in Basis-Einheiten: Breite/Höhe aus dem Raster, Länge = Dauer × NJS
+            // Wall size in base units: width/height from the grid, length = duration × NJS
             // (ArcViewer WallManager: worldScale = (Width, Height, wallLength)).
             var fullScale = new Vector3(
                 Mathf.Max(GameConfig.MinWallSize, width),
                 Mathf.Max(GameConfig.MinWallSize, height),
                 Mathf.Max(GameConfig.MinWallSize, length));
-            // Der KÖRPER ist minimal kleiner als die Kantenhülle (ArcViewer WallHandler):
-            // ohne diesen Offset würde es Z-Fighting geben, wenn die Kanten zweier
-            // aneinanderliegender Wände exakt aufeinander fallen.
+            // The BODY is minimally smaller than the edge shell (ArcViewer WallHandler):
+            // without this offset there would be Z-fighting when the edges of two
+            // adjacent walls fall exactly on top of each other.
             const float centerScaleOffset = 0.001f;
             var bodyScale = new Vector3(
                 fullScale.x - centerScaleOffset,
@@ -82,18 +82,18 @@ namespace BeatSaber
             view._rawHeight = height;
             view._isFloorWall = rawBottom <= 0.001f;
             view._edges = edges;
-            view.ApplyVerticalGeometry(); // Höhe/Position inkl. „Feldhöhen"-Versatz setzen
+            view.ApplyVerticalGeometry(); // set height/position incl. "field height" offset
             return view;
         }
 
-        // ---------- Optik: Wand aus ArcViewer (Körper + Kanten) ----------
-        // Zwei Renderer je Wand (Körper = unlit transparent, Kanten = Lit + AlphaClip),
-        // beide Materialien GETEILT und ohne Texturen; die Shader rechnen nur mit
-        // Position/Normal (siehe PROJECT_NOTES §10). Der Kanten-Shader braucht die
-        // Wandgröße als "_WallScale", damit die Kantenbreite auch bei sehr
-        // unterschiedlichen Maßen (4 Spalten breit vs. 0,5 hoch) überall gleich bleibt.
+        // ---------- Look: wall from ArcViewer (body + edges) ----------
+        // Two renderers per wall (body = unlit transparent, edges = lit + alpha clip),
+        // both materials SHARED and without textures; the shaders only compute with
+        // position/normal (see PROJECT_NOTES §10). The edge shader needs the
+        // wall size as "_WallScale" so that the edge width stays the same everywhere even
+        // for very different dimensions (4 columns wide vs. 0.5 high).
         private static Material _wallBodyMat, _wallEdgeMat;
-        private static MaterialPropertyBlock _wallProps; // wiederverwendet (keine Allokation je Wand)
+        private static MaterialPropertyBlock _wallProps; // reused (no allocation per wall)
         private static bool _wallLookLoaded;
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int WallScaleId = Shader.PropertyToID("_WallScale");
@@ -104,8 +104,8 @@ namespace BeatSaber
             if (_wallLookLoaded) return;
             _wallLookLoaded = true;
             _wallProps = new MaterialPropertyBlock();
-            _wallBodyMat = Resources.Load<Material>("BeatSaberDemo/Materials/Wall");
-            _wallEdgeMat = Resources.Load<Material>("BeatSaberDemo/Materials/WallEdges");
+            _wallBodyMat = Resources.Load<Material>("QuestSaberDemo/Materials/Wall");
+            _wallEdgeMat = Resources.Load<Material>("QuestSaberDemo/Materials/WallEdges");
             if (_wallBodyMat == null) _wallBodyMat = CreateFallbackGlassMaterial();
         }
 
@@ -114,21 +114,21 @@ namespace BeatSaber
         {
             EnsureWallLook();
 
-            // Körper: halbtransparenter Wandblock (ArcViewer-WallShader). Farbe, Deckkraft und
-            // Helligkeit pro Wand über den wiederverwendeten Block — das Material bleibt geteilt.
+            // Body: semi-transparent wall block (ArcViewer wall shader). Color, opacity and
+            // brightness per wall via the reused block - the material stays shared.
             var color = GameConfig.WallColor;
             bodyRenderer.sharedMaterial = _wallBodyMat;
             _wallProps.SetColor(BaseColorId, new Color(color.r, color.g, color.b, GameConfig.WallOpacity));
             _wallProps.SetFloat(LightnessId, GameConfig.WallLightness);
             bodyRenderer.SetPropertyBlock(_wallProps);
 
-            if (_wallEdgeMat == null) return null; // Fallback (Assets fehlen): ohne Kanten
+            if (_wallEdgeMat == null) return null; // fallback (assets missing): without edges
 
             var edges = new GameObject("Edges");
             edges.layer = GameConfig.WallLayer;
             edges.transform.SetParent(body.transform, false);
-            // Gegenskalierung des minimal kleineren Körpers => die Kantenhülle liegt exakt
-            // auf fullScale (ArcViewer WallHandler.SetScale).
+            // Inverse scaling of the minimally smaller body => the edge shell lies exactly
+            // on fullScale (ArcViewer WallHandler.SetScale).
             edges.transform.localScale = new Vector3(
                 fullScale.x / bodyScale.x, fullScale.y / bodyScale.y, fullScale.z / bodyScale.z);
 
@@ -137,8 +137,8 @@ namespace BeatSaber
             edgeFilter.sharedMesh = cubeMesh;
             edgeRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             edgeRenderer.sharedMaterial = _wallEdgeMat;
-            _wallProps.SetColor(BaseColorId, color);      // Kantenfarbe (voll deckend)
-            _wallProps.SetVector(WallScaleId, fullScale); // Kantenbreite unabhängig von der Wandgröße
+            _wallProps.SetColor(BaseColorId, color);      // edge color (fully opaque)
+            _wallProps.SetVector(WallScaleId, fullScale); // edge width independent of the wall size
             edgeRenderer.SetPropertyBlock(_wallProps);
             return edges.transform;
         }
@@ -148,8 +148,8 @@ namespace BeatSaber
             var shader = Shader.Find("Universal Render Pipeline/Lit");
             var mat = new Material(shader) { name = "WallGlassFallback" };
 
-            mat.SetFloat("_Surface", 1f);                          // Transparent
-            mat.SetFloat("_Blend", 0f);                            // Alpha-Blending
+            mat.SetFloat("_Surface", 1f);                          // transparent
+            mat.SetFloat("_Blend", 0f);                            // alpha blending
             mat.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
             mat.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
             mat.SetFloat("_ZWrite", 0f);
@@ -167,12 +167,12 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Bewegt die Wand zeitbasiert (GameConfig.JumpZ, kontinuierlicher NJS-Flug) und
-        /// sammelt sie ein, sobald ihre HINTERkante die Entsorgungslinie passiert hat.
-        /// ANZEIGE = Score-Uhr + Noten-Offset (GameManager.VisualTime); die Kollisionen
-        /// (IsHeadInside/IntersectsSegment) rechnen dagegen immer auf der festen Score-Ebene.
-        /// Die Vorderkante ist um <c>NoteSize/2</c> versetzt, damit sie mit der
-        /// Vorderfläche der Noten fluchtet (ArcViewer WallManager.UpdateVisual).
+        /// Moves the wall time-based (GameConfig.JumpZ, continuous NJS flight) and
+        /// collects it once its BACK edge has passed the destroy line.
+        /// DISPLAY = score clock + note offset (GameManager.VisualTime); the collisions
+        /// (IsHeadInside/IntersectsSegment), in contrast, always compute on the fixed score plane.
+        /// The front edge is offset by <c>NoteSize/2</c> so that it
+        /// aligns with the front face of the notes (ArcViewer WallManager.UpdateVisual).
         /// </summary>
         private void Update()
         {
@@ -182,8 +182,8 @@ namespace BeatSaber
             float front = GameConfig.JumpZ(_hitTime, visualTime, _njs)
                           - GameConfig.NoteSize * 0.5f;
 
-            // Vertikale Geometrie live an den „Feldhöhen"-Versatz anpassen (Boden-Wände
-            // bleiben am Boden und wachsen nach oben; schwebende Wände werden mitverschoben).
+            // Adapt vertical geometry live to the "field height" offset (floor walls
+            // stay on the floor and grow upward; floating walls are shifted along too).
             ApplyVerticalGeometry();
 
             var pos = transform.localPosition;
@@ -198,8 +198,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Weltposition der festen SCORE-Ebene (Kollisionen) zum aktuellen Score-Zeitpunkt.
-        /// Die Anzeige kann per Noten-Offset verschoben sein — die Kollision nicht.
+        /// World position of the fixed SCORE plane (collisions) at the current score time.
+        /// The display may be shifted by the note offset - the collision may not.
         /// </summary>
         private Vector3 ScoreWorldPosition()
         {
@@ -213,15 +213,15 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Setzt die Wand-Geometrie (Höhe/Y). Die „Feldhöhe" verschiebt ALLES außer dem Boden:
-        /// schwebende Wände komplett; bodenständige Wände werden nach UNTEN bis zum Boden
-        /// verlängert, damit sie ihn weiter berühren. Läuft jeden Frame → live.
+        /// Sets the wall geometry (height/Y). The "field height" shifts EVERYTHING except the floor:
+        /// floating walls completely; floor-standing walls are extended DOWN to the floor
+        /// so that they keep touching it. Runs every frame -> live.
         /// </summary>
         private void ApplyVerticalGeometry()
         {
-            // Nur neu anwenden, wenn sich die „Feldhöhe" geändert hat: Roh-Geometrie und
-            // Wandtyp sind fix, alles andere konstant — spart Transform-Dirty-Writes pro
-            // Frame und Wand. Bei einer echten Feldhöhen-Änderung greift es sofort wieder.
+            // Only re-apply if the "field height" has changed: raw geometry and
+            // wall type are fixed, everything else constant - saves transform dirty writes per
+            // frame and wall. On a real field-height change it takes effect again immediately.
             float fieldH = GameConfig.FieldHeightOffsetMeters;
             if (_geomApplied && Mathf.Approximately(fieldH, _geomFieldHeight)) return;
             _geomApplied = true;
@@ -247,35 +247,35 @@ namespace BeatSaber
             transform.localPosition = pos;
         }
 
-        /// <summary>Unterkante (lokal): Alles außer dem Boden folgt dem „Feldhöhen"-Versatz.
-        /// Bodenständige Wände werden bis zum Boden (0) verlängert, damit sie ihn weiter berühren.</summary>
+        /// <summary>Bottom edge (local): everything except the floor follows the "field height" offset.
+        /// Floor-standing walls are extended down to the floor (0) so that they keep touching it.</summary>
         private float CurrentBottom()
             => _isFloorWall ? 0f : _rawBottom + GameConfig.FieldHeightOffsetMeters;
 
-        /// <summary>Gesamthöhe: bodenständige Wände werden um den „Feldhöhen"-Versatz nach UNTEN
-        /// bis zum Boden verlängert (Höhe = Rohhöhe + Versatz); schwebende Wände behalten ihre Höhe
-        /// und werden nur verschoben.</summary>
+        /// <summary>Total height: floor-standing walls are extended DOWN by the "field height" offset
+        /// to the floor (height = raw height + offset); floating walls keep their height
+        /// and are only shifted.</summary>
         private float CurrentFullHeight()
             => Mathf.Max(GameConfig.MinWallSize,
                 _isFloorWall ? _rawHeight + GameConfig.FieldHeightOffsetMeters : _rawHeight);
 
-        /// <summary>Y-Mitte (lokal) der aktuellen Wand (für die Kollision) — inkl. des
-        /// Wand-Containers (ArcViewer „Walls" y = 0.1).</summary>
+        /// <summary>Y center (local) of the current wall (for the collision) - incl. the
+        /// wall container (ArcViewer "Walls" y = 0.1).</summary>
         private float CurrentCenterY()
             => CurrentBottom() + CurrentFullHeight() * 0.5f + GameConfig.WallContainerOffsetY;
 
-        /// <summary>Welt→Lokal-Matrix der SCORE-Position (Rotation/Skalierung der Wand).</summary>
+        /// <summary>World->local matrix of the SCORE position (rotation/scaling of the wall).</summary>
         private Matrix4x4 ScoreToLocal()
         {
             return Matrix4x4.TRS(ScoreWorldPosition(), transform.rotation, transform.lossyScale).inverse;
         }
 
         /// <summary>
-        /// True, wenn der Kopf (HMD) im Wand-Quader steht. Rechnung im LOKALEN Raum der
-        /// SCORE-Position (Matrix berücksichtigt die komplette Skalierung des Raum-Roots);
-        /// der Einheitswürfel reicht in Mesh-Koordinaten von -0.5..0.5. Bewusst OHNE
-        /// Toleranz: Die Wand ist in Bewegungsrichtung auf Dauer × NJS gestreckt — eine
-        /// feste lokale Toleranz würde sich in der Länge zu Metern aufblähen.
+        /// True if the head (HMD) stands inside the wall box. Computed in the LOCAL space of the
+        /// SCORE position (the matrix accounts for the complete scaling of the room root);
+        /// the unit cube spans -0.5..0.5 in mesh coordinates. Deliberately WITHOUT
+        /// tolerance: the wall is stretched in the movement direction by duration × NJS - a
+        /// fixed local tolerance would blow up to meters in the length.
         /// </summary>
         public bool IsHeadInside(Vector3 headPos)
         {
@@ -287,12 +287,12 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// True, wenn das Strecken-Segment (z. B. die Schwertklinge) den Wand-Quader
-        /// schneidet; liefert zusätzlich den WELT-Eintrittspunkt des Segments in den Quader
-        /// (für die Wand-Funken-Position). Manueller Strecke-gegen-Quader-Test im LOKALEN
-        /// Raum der SCORE-Position (Slab-/Schichtverfahren); die Matrix rechnet die komplette
-        /// Skalierung des Raum-Roots heraus. Bewusst OHNE Collider — die Wand trägt aus
-        /// Performance-/Invarianten-Gründen keinen (siehe IsHeadInside/Datei-Header).
+        /// True if the segment (e.g. the saber blade) intersects the wall box;
+        /// additionally returns the WORLD entry point of the segment into the box
+        /// (for the wall spark position). Manual segment-vs-box test in the LOCAL
+        /// space of the SCORE position (slab/layer method); the matrix factors out the complete
+        /// scaling of the room root. Deliberately WITHOUT a collider - for performance/invariant
+        /// reasons the wall carries none (see IsHeadInside/file header).
         /// </summary>
         public bool TryIntersectSegment(Vector3 worldA, Vector3 worldB, out Vector3 worldPoint)
         {
@@ -303,7 +303,7 @@ namespace BeatSaber
             Matrix4x4 toLocal = toWorld.inverse;
             Vector3 a = toLocal.MultiplyPoint3x4(worldA);
             Vector3 b = toLocal.MultiplyPoint3x4(worldB);
-            // Der Einheitswürfel reicht in Mesh-Koordinaten von -0.5..0.5.
+            // The unit cube spans -0.5..0.5 in mesh coordinates.
             const float half = 0.5f;
             float tMin = 0f, tMax = 1f;
             for (int axis = 0; axis < 3; axis++)
@@ -311,7 +311,7 @@ namespace BeatSaber
                 float d = b[axis] - a[axis];
                 if (Mathf.Abs(d) < 1e-6f)
                 {
-                    // Segment parallel zur Schicht: liegt es außerhalb, gibt es keinen Schnitt.
+                    // segment parallel to the slab: if it lies outside, there is no intersection.
                     if (a[axis] < -half || a[axis] > half) return false;
                     continue;
                 }

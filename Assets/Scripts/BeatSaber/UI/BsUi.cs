@@ -1,34 +1,34 @@
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
-    /// <summary>Gemeinsame UI-Helfer (deterministisch, ohne Abhängigkeit von importierten Sprites).</summary>
+    /// <summary>Shared UI helpers (deterministic, with no dependency on imported sprites).</summary>
     public static class BsUi
     {
         private static Sprite _white;
         private static Sprite _circle;
         private static Sprite _rounded;
 
-        // ---- Farbpalette des Handmenüs: dunkles, leicht bläuliches Glas + grüner Akzent ----
-        /// <summary>Grundfläche der Tafel.</summary>
+        // ---- Hand menu color palette: dark, slightly bluish glass + green accent ----
+        /// <summary>Base surface of the panel.</summary>
         public static readonly Color PanelColor = new Color(0.055f, 0.065f, 0.105f, 0.96f);
-        /// <summary>Heller Rand der Tafel/Karte.</summary>
+        /// <summary>Bright border of the panel/card.</summary>
         public static readonly Color PanelEdge = new Color(0.42f, 0.86f, 1f, 0.42f);
-        /// <summary>Hintergrundbalken der Titelzeile.</summary>
+        /// <summary>Background bar of the title row.</summary>
         public static readonly Color TitleBarColor = new Color(0.38f, 1f, 0.55f, 0.14f);
-        /// <summary>Grundfläche normaler Zeilen (dezent, damit sie sich vom Panel abheben).</summary>
+        /// <summary>Base surface of normal rows (subtle, so they stand out from the panel).</summary>
         public static readonly Color RowColor = new Color(1f, 1f, 1f, 0.045f);
-        /// <summary>Grundfläche der Bedienfelder (−/+/◄/►), wenn sie NICHT anvisiert sind.</summary>
+        /// <summary>Base surface of the control fields (-/+/◄/►) when they are NOT targeted.</summary>
         public static readonly Color ChipColor = new Color(1f, 1f, 1f, 0.10f);
-        /// <summary>Bedienfeld unter dem Laser (sattes Grün).</summary>
+        /// <summary>Control field under the laser (rich green).</summary>
         public static readonly Color ChipHiColor = new Color(0.38f, 1f, 0.55f, 0.85f);
-        /// <summary>Akzentfarbe für Symbole/Glyphen.</summary>
+        /// <summary>Accent color for icons/glyphs.</summary>
         public static readonly Color AccentColor = new Color(0.38f, 1f, 0.55f, 1f);
-        /// <summary>Beschriftungstext der Bedienkarten (gedämpft).</summary>
+        /// <summary>Label text of the control cards (muted).</summary>
         public static readonly Color LabelColor = new Color(0.72f, 0.80f, 0.92f, 1f);
-        /// <summary>Wertetext (hell).</summary>
+        /// <summary>Value text (bright).</summary>
         public static readonly Color ValueColor = new Color(1f, 1f, 1f, 1f);
-        /// <summary>Zeilen-Markierung (unter dem Laser) — bewusst neutral-transparent.</summary>
+        /// <summary>Row highlight (under the laser) - deliberately neutral-transparent.</summary>
         public static readonly Color CursorColor = new Color(1f, 1f, 1f, 0.16f);
 
         public static Sprite WhiteSprite()
@@ -84,8 +84,8 @@ namespace BeatSaber
                     float outside = Vector2.Max(p, Vector2.zero).magnitude;
                     float inside = Mathf.Min(Mathf.Max(p.x, p.y), 0f);
                     float dist = outside + inside - radius;
-                    // Zentrale Überlappung liegt bei dist <= -radius (unten geklemmt); die
-                    // Ecken-SDF liefert dort <= 0. Kantenglättung über 1 px.
+                    // The central overlap lies at dist <= -radius (clamped at the bottom); the
+                    // corner SDF yields <= 0 there. Anti-aliasing over 1 px.
                     float alpha = Mathf.Clamp01(0.5f - dist);
                     pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
                 }

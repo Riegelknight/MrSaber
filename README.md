@@ -11,7 +11,7 @@ https://youtu.be/XaOJp0y6dqE
 ## Installation
 
 1. Download the APK using the Pico Browser, or transfer it from your PC into your Pico's Download folder: <https://github.com/Riegelknight/MrSaber/releases/latest>
-2. Install via **File Manager** -> **Download** -> `MrSaber-v1.1.apk`.
+2. Install via **File Manager** -> **Download** -> `MrSaber-apk9.apk`.
 3. The game will now appear in your library under **Unknown Sources**.
 
 Demo song: "Death to Disco" by Freeek

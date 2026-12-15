@@ -1,11 +1,11 @@
-// GameManager: Raum-Ausrichtung, Verankerung, Beenden.
+// GameManager: Room orientation, anchoring, quitting.
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     public sealed partial class GameManager
     {
@@ -15,76 +15,76 @@ namespace BeatSaber
 
             Vector3 head = _cam.transform.position;
 
-            // 1) Spieler-Anker auf das Head-Set (nur X/Z — ApplyRoomAnchor schiebt die Score-
-            //    Zone um den Zonen-Abstand davor und führt Y weiter über _floorOffsetMeters,
-            //    die Höhe bleibt also exakt so, wie sie gerade ist).
+            // 1) Player anchor onto the headset (only X/Z - ApplyRoomAnchor pushes the score
+            //    zone by the zone distance in front of it and continues to drive Y via _floorOffsetMeters,
+            //    so the height stays exactly as it currently is).
             _roomFollowOffset = new Vector3(head.x, 0f, head.z);
 
-            // 2) Raum in Blickrichtung drehen: Euler(0, yaw, 0) bildet +Z auf
-            //    (sin yaw, 0, cos yaw), also yaw = atan2(forward.x, forward.z).
+            // 2) Rotate room into the look direction: Euler(0, yaw, 0) maps +Z onto
+            //    (sin yaw, 0, cos yaw), thus yaw = atan2(forward.x, forward.z).
             Vector3 look = _cam.transform.forward;
             look.y = 0f;
             if (look.sqrMagnitude > 1e-6f)
                 _roomYawDeg = Mathf.Repeat(Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg, 360f);
 
-            // Tiefen-Folge ab hier neu einmessen, damit der erste Frame nach dem Zentrieren
-            // („Raum folgt Spieler", falls aktiv) keinen Sprung macht.
+            // Re-measure depth following from here on, so the first frame after centering
+            // ("room follows player", if active) does not jump.
             _lastFollowHead = new Vector3(head.x, 0f, head.z);
             _followInit = true;
 
-            Debug.Log($"[BeatSaber] Spieler-Anker gesetzt (X/Z = {head.x:0.00}/{head.z:0.00}, " +
-                      $"{GameConfig.PlayerDistanceBehindZone * _roomScale:0.00} m hinter der Score-Zone, " +
-                      $"Höhe unverändert), Blickrichtung {_roomYawDeg:0}°.");
+            Debug.Log($"[QuestSaber] Player anchor set (X/Z = {head.x:0.00}/{head.z:0.00}, " +
+                      $"{GameConfig.PlayerDistanceBehindZone * _roomScale:0.00} m behind the score zone, " +
+                      $"height unchanged), look direction {_roomYawDeg:0}°.");
         }
 
         // ======================================================================
-        // Raum-Verankerung
+        // Room anchoring
         // ======================================================================
 
         /// <summary>
-        /// Hält den Spielraum (`_gameRoot`, Eltern von Noten/Wänden/HUD) verankert. Läuft
-        /// jeden Frame im <c>LateUpdate</c>. X/Z = Raum-Anker (<see cref="RecenterRoomOnHead"/>;
-        /// bei aktiver Tiefen-Folge zusätzlich geführt von <see cref="UpdateRoomFollow"/>);
-        /// Y = Session-Bodenversatz (linker Stick, <see cref="UpdateRoomAdjustment"/>).
-        /// Es gibt bewusst KEINE Kopplung an die Kopfhöhe (kein Ursprungs-Ausgleich) — das hatte
-        /// das Feld an die Kopfbewegung gehängt und beim Start abgesenkt.
-        /// Gedreht wird mit dem Gierwinkel (`_roomYawDeg`, rechter Stick; Taste A = Blickrichtung).
+        /// Keeps the play space (`_gameRoot`, parent of notes/walls/HUD) anchored. Runs
+        /// every frame in <c>LateUpdate</c>. X/Z = room anchor (<see cref="RecenterRoomOnHead"/>;
+        /// with active depth following additionally driven by <see cref="UpdateRoomFollow"/>);
+        /// Y = session floor offset (left stick, <see cref="UpdateRoomAdjustment"/>).
+        /// There is deliberately NO coupling to head height (no origin compensation) - that had
+        /// attached the field to head movement and lowered it at start.
+        /// Rotation uses the yaw angle (`_roomYawDeg`, right stick; button A = look direction).
         ///
-        /// Bewusst wird hier NICHTS am XR-Rig geschrieben: Kamera und deren Eltern-Transform
-        /// entstehen zur Laufzeit im PICO-SDK und gehören dem Tracking (siehe Datei-Header).
+        /// Deliberately NOTHING is written to the XR rig here: the camera and its parent transform
+        /// are created at runtime in the AR/OpenXR rig and belong to tracking (see file header).
         /// </summary>
         private void ApplyRoomAnchor()
         {
             if (_gameRoot == null) return;
 
-            // Manuelle Raum-Drehung (nur Gier/Y) — 0° = Noten-Feld zeigt nach world +Z.
+            // Manual room rotation (yaw/Y only) - 0° = note field points to world +Z.
             Quaternion rot = Quaternion.Euler(0f, _roomYawDeg, 0f);
 
-            // _roomFollowOffset = Standort des SPIELERS (Welt X/Z). Der Raum-Ursprung (Score-
-            // Zone, Z=0) liegt davor — in Raum-Vorwärtsrichtung um den Zonen-Abstand
-            // (skaliert mit dem Raum). So steht der Spieler bei Start und nach jedem Recenter
-            // exakt an der hinteren Position (Raum-Z = −Abstand), und der Raum dreht sich
-            // beim Stick-Drehen um den Spieler statt um die Zone.
+            // _roomFollowOffset = location of the PLAYER (world X/Z). The room origin (score
+            // zone, Z=0) lies in front of it - in room forward direction by the zone distance
+            // (scaled with the room). This way the player stands at start and after every recenter
+            // exactly at the rear position (room Z = -distance), and the room rotates
+            // around the player instead of the zone when turning with the stick.
             Vector3 toZone = rot * Vector3.forward * (GameConfig.PlayerDistanceBehindZone * _roomScale);
 
-            // X/Z = Spieler-Standort + Zonen-Abstand; Y = Session-Bodenversatz (linker Stick).
+            // X/Z = player location + zone distance; Y = session floor offset (left stick).
             Vector3 pos = new Vector3(
                 _roomFollowOffset.x + toZone.x, _floorOffsetMeters, _roomFollowOffset.z + toZone.z);
             _gameRoot.SetPositionAndRotation(pos, rot);
 
-            // Hintergrund folgt automatisch: Die Bühne (inkl. Erfassung + Sonde) hängt als
-            // Kind an `_gameRoot` (Setup: AttachToRoom) — sie braucht hier KEINEN eigenen
-            // Sync-Aufruf mehr. Im Passthrough bleibt sie deaktiviert
-            // (`_root.SetActive`, siehe EnvironmentDirector.ApplyMode).
+            // Background follows automatically: The stage (incl. capture + probe) is attached as
+            // a child of `_gameRoot` (setup: AttachToRoom) - it needs NO separate
+            // sync call here anymore. In passthrough it stays deactivated
+            // (`_root.SetActive`, see EnvironmentDirector.ApplyMode).
         }
 
         /// <summary>
-        /// „Raum folgt Spieler" (Menüschalter, Tiefen-Folge): Ist die Option aktiv, wird der
-        /// Spielraum um die VORWÄRTS-/RÜCKWÄRTS-Komponente der Kopfbewegung (Welt-X/Z, entlang
-        /// der Raum-Vorwärtsachse) mitgeführt. Seitliche Bewegung wird NICHT gefolgt — der
-        /// Spieler kann zur Seite wandern, der Abstand zur Noten-Ebene bleibt aber entlang der
-        /// Vorwärtsachse konstant. Läuft im <c>LateUpdate</c> VOR <see cref="ApplyRoomAnchor"/>;
-        /// nur die reale Kopfbewegung zählt (die Raumverschiebung verändert die Kopfposition nicht).
+        /// "Room follows player" (menu switch, depth following): If the option is active, the
+        /// play space is moved by the FORWARD/BACKWARD component of head movement (world X/Z, along
+        /// the room forward axis). Sideways movement is NOT followed - the
+        /// player can move sideways, but the distance to the note plane stays constant along the
+        /// forward axis. Runs in <c>LateUpdate</c> BEFORE <see cref="ApplyRoomAnchor"/>;
+        /// only real head movement counts (the room shift does not change the head position).
         /// </summary>
         private void UpdateRoomFollow()
         {
@@ -102,15 +102,15 @@ namespace BeatSaber
             Vector3 delta = headXZ - _lastFollowHead;
             _lastFollowHead = headXZ;
 
-            // Raum-Vorwärtsachse (Gier): nur deren Komponente wird gefolgt.
+            // Room forward axis (yaw): only its component is followed.
             Vector3 forward = Quaternion.Euler(0f, _roomYawDeg, 0f) * Vector3.forward;
             forward.y = 0f;
             if (forward.sqrMagnitude < 1e-6f) return;
             forward.Normalize();
             float signedForward = Vector3.Dot(delta, forward);
 
-            // Run and Play: Vorwärtsgeschwindigkeit einspeisen, solange gespielt wird
-            // (ohne Menü). Sonst Puffer verwerfen — nach Menü/Songwechsel frisch messen.
+            // Run and Play: feed forward speed while playing
+            // (without menu). Otherwise discard the buffer - measure fresh after menu/song change.
             if (_save.RunAndPlay && Phase == GamePhase.Playing && _menuSide == 0)
                 _runAndPlay.Push(signedForward, Time.deltaTime);
             else
@@ -118,21 +118,21 @@ namespace BeatSaber
 
             if (!_save.RoomFollowsPlayer || delta.sqrMagnitude <= 1e-8f) return;
 
-            // Im Run-and-Play-Modus Stillstands-Totzone: darunter friert auch der Raum ein.
+            // In Run-and-Play mode a standstill deadzone: below it the room also freezes.
             if (_save.RunAndPlay && Mathf.Abs(signedForward) < GameConfig.RunPlayDeadzoneMeters)
                 return;
 
-            // Nur die Vorwärts-/Rückwärts-Komponente (signed) wird gefolgt — bei
-            // Rückwärts zieht das Feld mit dem Spieler mit (Abstand bleibt konstant).
+            // Only the forward/backward component (signed) is followed - when moving
+            // backward, the field moves along with the player (distance stays constant).
             _roomFollowOffset += forward * signedForward;
         }
 
         /// <summary>
-        /// Run and Play: Übersetzt den gepufferten Bewegungszustand in Audio-Pause/Rate.
-        ///   Still    => Song pausiert vollständig (Noten stehen).
-        ///   Backward => Gameplay stoppt SOFORT; das Feld zieht über UpdateRoomFollow mit
-        ///               (Abstand Spieler↔Feld konstant, kein Zurück-Schummeln).
-        ///   Forward  => Rate = v × 1/(roomScale·NJS) × Lauf-Tempo; Song läuft synchron.
+        /// Run and Play: translates the buffered movement state into audio pause/rate.
+        ///   Still    => song pauses completely (notes stand still).
+        ///   Backward => gameplay stops IMMEDIATELY; the field follows via UpdateRoomFollow
+        ///               (player-field distance constant, no backward cheating).
+        ///   Forward  => rate = v x 1/(roomScale*NJS) x run speed; song runs in sync.
         /// </summary>
         private void RunAndPlayUpdate()
         {
@@ -150,7 +150,7 @@ namespace BeatSaber
             }
             else
             {
-                // Stillstand ODER Rückwärts: Song + Noten-Timeline sofort anhalten.
+                // Standstill OR backward: stop song + note timeline immediately.
                 _audio.SetRunPlayPaused(true);
             }
         }
@@ -176,18 +176,19 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Setzt den Boden-Ursprung auf „Floor" (PICO-API UND OpenXR) und wartet auf die
-        /// Bestätigung der Runtime. Zwei Wege, weil sie unterschiedlich greifen:
-        ///  1) `PXR_System.SetTrackingOrigin(PxrTrackingOrigin.Floor)` — PICO-nativ (im
-        ///     Editor No-op, weil die SDK-Hülle mit UNITY_ANDROID gekappt ist).
-        ///  2) `XRInputSubsystem.TrySetTrackingOriginMode(Floor)` — Unity/OpenXR.
+        /// Sets the floor origin to "Floor" (OpenXR) and waits for the runtime's
+        /// confirmation.
+        ///  1) `XRInputSubsystem.TrySetTrackingOriginMode(Floor)` - Unity/OpenXR.
+        /// (The former PICO-native API has been removed - Meta Quest runs via OpenXR.)
         ///
-        /// <paramref name="mustSucceed"/> = true (Spielstart): der Modus wird IMMER gesetzt
-        /// (erzwingt eine frische Boden-Ableitung) und bei Misserfolg so lange erneut versucht,
-        /// bis Floor bestätigt ist („darf nicht fehlschlagen").
-        /// false: nur setzen, wenn der Modus noch nicht Floor ist. Derzeit nicht verwendet —
-        /// die A-Taste fasst den Tracking-Ursprung nicht an (sie setzt nur Raum-Anker X/Z
-        /// unter das Head-Set und die Drehung auf die Blickrichtung, siehe RecenterRoomOnHead).
+        /// <paramref name="mustSucceed"/> = true (game start): the mode is ALWAYS set
+        /// (forces a fresh floor derivation) and retried on failure until
+        /// Floor is confirmed ("must not fail").
+        /// false: only set if the mode is not yet Floor. CURRENTLY UNUSED - every caller passes
+        /// true, so all false-only branches in this method are dead in practice. It is kept on
+        /// purpose for a future "recalibrate without forcing" path. Button A does not touch the
+        /// tracking origin (it only sets room anchor X/Z under the headset and the rotation to
+        /// the look direction, see RecenterRoomOnHead).
         /// </summary>
         private IEnumerator EnsureFloorOrigin(bool mustSucceed)
         {
@@ -198,53 +199,24 @@ namespace BeatSaber
             while (true)
             {
                 attempts++;
-                bool picoApiWirkt = !Application.isEditor;
-                Unity.XR.PXR.PxrTrackingOrigin picoMode = Unity.XR.PXR.PxrTrackingOrigin.Eye;
                 TrackingOriginModeFlags unityMode = TrackingOriginModeFlags.Unknown;
                 bool bestaetigt = false;
 
-                // --- Modus setzen (beide Hebel) ---
-                // Beim SPIELSTART (mustSucceed) IMMER setzen — auch wenn die Runtime bereits
-                // „Floor" meldet. Das erzwingt eine frische Boden-Ableitung, falls der Ursprung
-                // zuvor (z. B. durch ein XR-Recenter) verschoben wurde. Bei mustSucceed=false
-                // nur setzen, wenn der Modus noch nicht „Floor" ist (keine Rekalibrierung).
-                if (picoApiWirkt)
-                {
-                    try
-                    {
-                        Unity.XR.PXR.PXR_System.GetTrackingOrigin(out picoMode);
-                        if (mustSucceed || picoMode != Unity.XR.PXR.PxrTrackingOrigin.Floor)
-                            Unity.XR.PXR.PXR_System.SetTrackingOrigin(Unity.XR.PXR.PxrTrackingOrigin.Floor);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning("[BeatSaber] Tracking-Origin (PICO): " + ex.Message);
-                        picoApiWirkt = false;
-                    }
-                }
+                // --- Set mode (OpenXR) ---
+                PicoPlatform.SetFloorOrigin(mustSucceed);   // PICO port: PXR floor origin
+                // At GAME START (mustSucceed) ALWAYS set - even if the runtime already
+                // reports "Floor". This forces a fresh floor derivation if the origin
+                // was previously shifted (e.g. by an XR recenter). With mustSucceed=false
+                // only set if the mode is not yet "Floor" (no recalibration).
                 foreach (var s in RunningInputSubsystems())
                 {
                     if (mustSucceed || s.GetTrackingOriginMode() != TrackingOriginModeFlags.Floor)
                         s.TrySetTrackingOriginMode(TrackingOriginModeFlags.Floor);
                 }
 
-                // --- Nur beobachten, bis bestätigt (nicht erneut setzen) ---
+                // --- Only observe until confirmed (do not set again) ---
                 for (int i = 0; i < framesPerAttempt && !bestaetigt; i++)
                 {
-                    if (picoApiWirkt)
-                    {
-                        try
-                        {
-                            Unity.XR.PXR.PXR_System.GetTrackingOrigin(out picoMode);
-                            if (picoMode == Unity.XR.PXR.PxrTrackingOrigin.Floor) bestaetigt = true;
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.LogWarning("[BeatSaber] Tracking-Origin (PICO): " + ex.Message);
-                            picoApiWirkt = false;
-                        }
-                    }
-
                     foreach (var s in RunningInputSubsystems())
                     {
                         var mode = s.GetTrackingOriginMode();
@@ -257,33 +229,33 @@ namespace BeatSaber
 
                 if (bestaetigt)
                 {
-                    // Erfolgreiche Boden-Erkennung: den manuellen Stick-Versatz zurücksetzen.
+                    // Successful floor detection: reset the manual stick offset.
                     _floorOffsetMeters = 0f;
                     float headY = _cam != null ? _cam.transform.position.y : float.NaN;
-                    Debug.Log($"[BeatSaber] Bodenniveau = Floor bestätigt (PICO: {picoMode}, " +
-                              $"Unity: {unityMode}) — Kopf steht {headY:0.000} m über dem Boden; " +
-                              $"Stick-Bodenversatz auf 0 gesetzt.");
+                    Debug.Log($"[QuestSaber] Floor level = Floor confirmed (Unity: {unityMode}) - " +
+                              $"head stands {headY:0.000} m above the floor; " +
+                              $"stick floor offset set to 0.");
                     yield break;
                 }
 
                 if (Application.isEditor || !mustSucceed)
                 {
-                    Debug.LogWarning($"[BeatSaber] Bodenniveau: Floor nicht bestätigt " +
-                                     $"(PICO: {picoMode}, Unity: {unityMode}) — Höhe bleibt unverändert.");
+                    Debug.LogWarning($"[QuestSaber] Floor level: Floor not confirmed " +
+                                     $"(Unity: {unityMode}) - height stays unchanged.");
                     yield break;
                 }
 
                 if (attempts % 10 == 0)
-                    Debug.LogWarning($"[BeatSaber] Bodenniveau: Floor noch nicht bestätigt " +
-                                     $"(Versuch {attempts}) — weiterer Versuch.");
+                    Debug.LogWarning($"[QuestSaber] Floor level: Floor not yet confirmed " +
+                                     $"(attempt {attempts}) - retrying.");
                 yield return new WaitForSeconds(retryDelaySeconds);
             }
         }
 
         /// <summary>
-        /// Füllt <see cref="_subsystemScratch"/> mit den laufenden XR-Input-Subsystemen und
-        /// gibt dieselbe Liste zurück. Bewusst allokationsfrei; die Liste wird vom Aufrufer
-        /// vor dem nächsten Aufruf überschrieben und darf daher nicht gespeichert werden.
+        /// Fills <see cref="_subsystemScratch"/> with the running XR input subsystems and
+        /// returns the same list. Deliberately allocation-free; the list is overwritten by the caller
+        /// before the next call and must therefore not be stored.
         /// </summary>
         private List<XRInputSubsystem> RunningInputSubsystems()
         {
@@ -294,15 +266,15 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Raum-Ausrichtung per Joystick (nur außerhalb der Songliste — dort blättert der Stick
-        /// durch die Lieder):
-        ///  - rechter Stick links/rechts => Raum-Gierwinkel (<see cref="_roomYawDeg"/>),
-        ///  - linker  Stick hoch/runter  => Session-Bodenversatz (<see cref="_floorOffsetMeters"/>).
-        /// Der Bodenversatz beginnt bei JEDEM Spielstart bei 0 und wird NICHT gespeichert;
-        /// Taste A ändert die Höhe nicht (A setzt Raum-X/Z unter das Head-Set und die Drehung
-        /// auf die Blickrichtung). Die Totzone ist bewusst größer
-        /// (<see cref="GameConfig.FloorOffsetDeadzone"/>), damit ein leichtes/versehentliches
-        /// Auslenken nichts verschiebt.
+        /// Room orientation via joystick (only outside the song list - there the stick pages
+        /// through the songs):
+        ///  - right stick left/right => room yaw angle (<see cref="_roomYawDeg"/>),
+        ///  - left  stick up/down    => session floor offset (<see cref="_floorOffsetMeters"/>).
+        /// The floor offset starts at 0 on EVERY game start and is NOT saved;
+        /// button A does not change the height (A sets room X/Z under the headset and the rotation
+        /// to the look direction). The deadzone is deliberately larger
+        /// (<see cref="GameConfig.FloorOffsetDeadzone"/>), so that a slight/accidental
+        /// deflection does not shift anything.
         /// </summary>
         private void UpdateRoomAdjustment()
         {
@@ -310,7 +282,7 @@ namespace BeatSaber
 
             float dt = Time.unscaledDeltaTime;
 
-            // Rechter Stick links/rechts: Raum drehen.
+            // Right stick left/right: rotate room.
             float yaw = ApplyStickDeadzone(_input.RightThumbX, GameConfig.RoomAdjustDeadzone);
             if (yaw != 0f)
             {
@@ -318,16 +290,16 @@ namespace BeatSaber
                     _roomYawDeg + yaw * GameConfig.RoomYawDegPerSecond * dt, 360f);
             }
 
-            // Linker Stick hoch/runter: Session-Bodenversatz — nur bei KLARER Auslenkung
-            // (größere Totzone). Startet bei 0, nicht gespeichert, A fasst ihn nicht an.
+            // Left stick up/down: session floor offset - only on CLEAR deflection
+            // (larger deadzone). Starts at 0, not saved, A does not touch it.
             float floor = ApplyStickDeadzone(_input.LeftThumbY, GameConfig.FloorOffsetDeadzone);
             if (floor != 0f)
                 _floorOffsetMeters += floor * GameConfig.FloorOffsetMetersPerSecond * dt;
         }
 
         /// <summary>
-        /// Wendet eine Totzone auf einen Stick-Wert (−1..1) an und skaliert den Rest wieder
-        /// auf 0..1, damit die Bewegung ab der Schwelle weich (ohne Sprung) einsetzt.
+        /// Applies a deadzone to a stick value (-1..1) and scales the rest back
+        /// to 0..1, so that movement starts smoothly (without a jump) from the threshold.
         /// </summary>
         private static float ApplyStickDeadzone(float value, float deadzone)
         {
@@ -338,8 +310,8 @@ namespace BeatSaber
 
         private void Quit()
         {
-            if (_savePending) FlushSave(); // offene (gebündelte) Änderungen vor dem Beenden sichern
-            Debug.Log("[BeatSaber] Beende Spiel (Y/B lange gedrückt).");
+            if (_savePending) FlushSave(); // save pending (batched) changes before quitting
+            Debug.Log("[QuestSaber] Quitting game (Y/B held >= 2 s).");
             _keyboard = null;
             if (_audio != null) _audio.StopSong();
             Application.Quit();

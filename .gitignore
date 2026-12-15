@@ -14,3 +14,6 @@ Songs/
 .vscode/
 *.user
 *.aab
+/_agent/
+/_buildlogs/
+/[Bb]uilds/

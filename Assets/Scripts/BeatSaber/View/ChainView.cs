@@ -2,16 +2,16 @@ using System.Collections.Generic;
 using UnityEngine;
 using EzySlice;
 
-namespace BeatSaber
+namespace QuestSaber
 {
-    /// <summary>Eine Kette: Kopfnote (separat) plus sichtbare, einzeln treffbare Glieder.</summary>
+    /// <summary>A chain: head note (separate) plus visible, individually hittable links.</summary>
     [DefaultExecutionOrder(-100)]
     public sealed class ChainView : MonoBehaviour
     {
-        private readonly List<Transform> _links = new();     // alle erzeugten Glied-Transforms
-        private readonly List<Vector2> _basePos = new();     // XY auf der Bézier (konstant)
-        private readonly List<float> _hitTimes = new();      // Beat-Zeit je Glied (Sekunden)
-        private readonly List<float> _angles = new();        // Z-Drehung je Glied
+        private readonly List<Transform> _links = new();     // all created link transforms
+        private readonly List<Vector2> _basePos = new();     // XY on the Bézier (constant)
+        private readonly List<float> _hitTimes = new();      // beat time per link (seconds)
+        private readonly List<float> _angles = new();        // Z rotation per link
         private readonly List<bool> _hit = new();
 
         private int _activeLinks;
@@ -42,11 +42,11 @@ namespace BeatSaber
             _free.Push(view);
         }
 
-        /// <summary>Alle aktiven Ketten einsammeln (Songwechsel).</summary>
+        /// <summary>Collects all active chains (song change).</summary>
         public static void ReturnAll(Transform root)
         {
             if (root == null) return;
-            var active = root.GetComponentsInChildren<ChainView>(); // nur aktive
+            var active = root.GetComponentsInChildren<ChainView>(); // active only
             for (int i = 0; i < active.Length; i++) Return(active[i]);
         }
 
@@ -66,7 +66,7 @@ namespace BeatSaber
             _njs = njs;
             gameObject.SetActive(true);
 
-            // Kopf-/Endpunkt und Mittelpunkt-Kontrolle (ArcViewer ChainManager.CreateChainLinks).
+            // Head/tail point and midpoint control (ArcViewer ChainManager.CreateChainLinks).
             Vector2 head = GameConfig.GridPosition(chain._lineIndex, chain._lineLayer);
             Vector2 tail = GameConfig.GridPosition(chain._tailLineIndex, chain._tailLineLayer);
             int cutDir = Mathf.Clamp((int)chain._cutDirection, 0, 8);
@@ -80,14 +80,14 @@ namespace BeatSaber
             _activeLinks = Mathf.Max(0, segments - 1);
 
             EnsureLinkObjects(_activeLinks);
-            // Gleicher Look wie die Noten (BeatSaberClone: flaches Rot/Blau).
+            // Same look as the notes (BeatSaberClone: flat red/blue).
             Material mat = _colorType == 0 ? NoteView.BodyMaterialRed : NoteView.BodyMaterialBlue;
 
             float denom = Mathf.Max(1, segments - 1);
             for (int i = 0; i < _activeLinks; i++)
             {
-                // ArcViewer: timeProgress = i/(SegmentCount-1) für i = 1..SegmentCount-1
-                // (i=0 ist der Kopf; das letzte Glied liegt genau am Endpunkt).
+                // ArcViewer: timeProgress = i/(SegmentCount-1) for i = 1..SegmentCount-1
+                // (i=0 is the head; the last link lies exactly at the tail point).
                 float progress = (float)(i + 1) / denom;
                 float t = Mathf.Clamp01(progress * squish);
                 Vector2 p = QuadBezier(head, mid, tail, t);
@@ -103,7 +103,7 @@ namespace BeatSaber
                 _angles[i] = AngleOnQuadBezier(head, mid, tail, t);
                 _hit[i] = false;
             }
-            // Nicht benötigte Glieder ausblenden.
+            // Hide unneeded links.
             for (int i = _activeLinks; i < _links.Count; i++)
                 if (_links[i] != null) _links[i].gameObject.SetActive(false);
 
@@ -129,7 +129,7 @@ namespace BeatSaber
             }
             if (!anyPending)
             {
-                // alle Glieder getroffen oder vorbeigeflogen -> zurück in den Pool
+                // all links hit or flown past -> back to the pool
                 Expired = true;
                 Return(this);
             }
@@ -148,15 +148,15 @@ namespace BeatSaber
             }
         }
 
-        // ---------- Treffer-Schnittstelle (GameManager) ----------
+        // ---------- Hit interface (GameManager) ----------
 
         public Transform LinkAt(int index) => index >= 0 && index < _activeLinks ? _links[index] : null;
         public bool IsLinkHit(int index) => index < 0 || index >= _activeLinks || _hit[index];
 
         /// <summary>
-        /// Zerschneidet ein Glied optisch (EzySlice) und lässt die Hälften wegfliegen —
-        /// 1:1 wie `NoteView.DoSlice` (BeatSaberClone-Optik). Das Original bleibt in der Kette
-        /// (nur ausgeblendet); die Hälften entstehen aus einer Kopie und sind Welt-Objekte.
+        /// Slices a link visually (EzySlice) and lets the halves fly away -
+        /// 1:1 like `NoteView.DoSlice` (BeatSaberClone look). The original stays in the chain
+        /// (only hidden); the halves are created from a copy and are world objects.
         /// </summary>
         public void SliceLink(int index, Vector3 point, Vector3 normal, Material crossSection, float roomScale)
         {
@@ -175,10 +175,10 @@ namespace BeatSaber
             Quaternion wRot = go.transform.rotation;
             Vector3 wScale = go.transform.lossyScale;
 
-            // Original ausblenden (Kette bleibt intakt); Hälften aus einer FRISCHEN Kopie
-            // (kein Instantiate eines inaktiven Objekts — das ließ den Schnitt ausfallen).
+            // Hide the original (the chain stays intact); halves from a FRESH copy
+            // (no Instantiate of an inactive object - that made the cut fail).
             go.SetActive(false);
-            if (mesh == null || !mesh.isReadable) return; // kein Schnitt möglich
+            if (mesh == null || !mesh.isReadable) return; // no cut possible
 
             var copy = new GameObject("ChainLinkSlice");
             copy.transform.SetPositionAndRotation(wPos, wRot);
@@ -196,6 +196,11 @@ namespace BeatSaber
                 AddPiece(upper, wPos, wRot, wScale, normal, roomScale);
                 AddPiece(lower, wPos, wRot, wScale, -normal, roomScale);
             }
+            // Deactivate IMMEDIATELY: the intact link mesh and the two freshly
+            // created hulls otherwise overlap in the same position for this one
+            // frame (Destroy happens at end of frame) - visible Z-fighting on the
+            // cut frame.
+            copy.SetActive(false);
             Object.Destroy(copy);
         }
 
@@ -206,9 +211,9 @@ namespace BeatSaber
             piece.transform.SetPositionAndRotation(pos, rot);
             piece.transform.localScale = scale;
             var rb = piece.AddComponent<Rigidbody>();
-            // Billiger BoxCollider statt konvexem MeshCollider (siehe
-            // NoteView.AddPiecePhysics): gleiche optische Wirkung, kein teurer Convex-Cook
-            // pro zerschnittenem Glied. Größe = Chain-Glied (lokal).
+            // Cheap BoxCollider instead of a convex MeshCollider (see
+            // NoteView.AddPiecePhysics): same visual effect, no expensive convex cook
+            // per sliced link. Size = chain link (local).
             var col = piece.AddComponent<BoxCollider>();
             col.size = Vector3.one * GameConfig.ChainLinkSize;
             Vector3 dir = flyDir.sqrMagnitude > 1e-6f ? flyDir.normalized : Vector3.up;
@@ -220,7 +225,7 @@ namespace BeatSaber
             Object.Destroy(piece, GameConfig.DestroyDelayTime);
         }
 
-        // ---------- Hilfsfunktionen ----------
+        // ---------- Helper functions ----------
 
         private static Mesh _linkMesh;
         private static bool _linkMeshLoaded;
@@ -230,7 +235,7 @@ namespace BeatSaber
             {
                 if (_linkMeshLoaded) return _linkMesh;
                 _linkMeshLoaded = true;
-                var prefab = Resources.Load<GameObject>("BeatSaberDemo/Models/ChainLink");
+                var prefab = Resources.Load<GameObject>("QuestSaberDemo/Models/ChainLink");
                 if (prefab != null)
                 {
                     var mf = prefab.GetComponentInChildren<MeshFilter>();
@@ -245,8 +250,8 @@ namespace BeatSaber
             var mesh = LinkMesh;
             while (_links.Count < needed)
             {
-                // ArcViewers `ChainLink.fbx` (Look wie im Original). Das Meta steht auf
-                // `isReadable: 1`, damit EzySlice das Glied zerschneiden kann.
+                // ArcViewer's `ChainLink.fbx` (look as in the original). The meta is set to
+                // `isReadable: 1` so that EzySlice can slice the link.
                 GameObject go;
                 if (mesh != null)
                 {
@@ -264,11 +269,11 @@ namespace BeatSaber
                 var mr = go.GetComponent<MeshRenderer>();
                 if (mr != null) mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
-                // Weißer Punkt auf dem Glied. WICHTIG: ArcViewers `Dot` sitzt bei z = −0,235
-                // (im Loch des ringförmigen Glieds, 0,5 × 0,087 × 0,5). In der FREIEN
-                // ArcViewer-Kamera ist er sichtbar; in unserem Blick von VORN (VR) wird er
-                // vom vorderen Ring-Rand verdeckt. Deshalb sitzt er hier ETWAS WEITER VORN
-                // (z = −0,27) in der zuvor sichtbaren Größe.
+                // White dot on the link. IMPORTANT: ArcViewer's `Dot` sits at z = -0.235
+                // (in the hole of the ring-shaped link, 0.5 × 0.087 × 0.5). In ArcViewer's
+                // FREE camera it is visible; in our view from the FRONT (VR) it is
+                // hidden by the front ring edge. That is why it sits here SOMEWHAT FURTHER FORWARD
+                // (z = -0.27) at the previously visible size.
                 var dotGo = new GameObject("Dot");
                 dotGo.transform.SetParent(go.transform, false);
                 dotGo.transform.localPosition = new Vector3(0f, 0f, -0.27f);

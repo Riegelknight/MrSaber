@@ -1,25 +1,25 @@
 // ==============================================================================
-//  ArcViewerAssetPostprocessor — mobile-freundlicher Import der übernommenen
-//  ArcViewer-Umgebungs-Assets (PICO/Android).
+//  ArcViewerAssetPostprocessor - mobile-friendly import of the adopted
+//  ArcViewer environment assets (PICO/Android).
 // ==============================================================================
-//  Best Practice für Android/XR: Texturen komprimiert (ASTC 6×6) und in der Größe
-//  gekappt → weniger Speicher & Bandbreite (flüssiger, weniger Hänger). Betrifft NUR
-//  Assets/ArcViewerEnvironment/Textures/** (unsere Umgebungs-Texturen), nicht das
-//  restliche Projekt. `GetVersion` erzwingt eine einmalige Neu-Import-Runde, wenn
-//  diese Datei geändert wird.
-//  Kontext: Architektur siehe PROJECT_NOTES.md (Projektwurzel).
+//  Best practice for Android/XR: textures compressed (ASTC 6x6) and capped in
+//  size -> less memory & bandwidth (smoother, fewer hitches). Affects ONLY
+//  Assets/ArcViewerEnvironment/Textures/** (our environment textures), not the
+//  rest of the project. `GetVersion` forces a one-time re-import round when
+//  this file changes.
+//  Context: architecture see PROJECT_NOTES.md (project root).
 // ==============================================================================
 using UnityEditor;
 using UnityEngine;
 
-namespace BeatSaber.EditorTools
+namespace QuestSaber.EditorTools
 {
     public sealed class ArcViewerAssetPostprocessor : AssetPostprocessor
     {
         private const string TargetFolder = "Assets/ArcViewerEnvironment/Textures/";
         private const int MaxSize = 1024;
 
-        /// <summary>Erzwingt Re-Import, wenn sich der Postprocessor ändert.</summary>
+        /// <summary>Forces a re-import when the postprocessor changes.</summary>
         public override uint GetVersion() => 2;
 
         private void OnPreprocessTexture()
@@ -33,7 +33,7 @@ namespace BeatSaber.EditorTools
             importer.mipmapEnabled = true;
             importer.anisoLevel = 1;
 
-            // Android: ASTC 6×6 (Adreno/PICO unterstützt ASTC) — deutlich kleinere Texturen.
+            // Android: ASTC 6x6 (Adreno/PICO supports ASTC) - significantly smaller textures.
             var android = importer.GetPlatformTextureSettings("Android");
             android.overridden = true;
             android.maxTextureSize = MaxSize;

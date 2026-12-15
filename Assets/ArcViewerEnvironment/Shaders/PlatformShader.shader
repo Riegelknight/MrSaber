@@ -1,16 +1,16 @@
 // ==============================================================================
-//  PlatformShader — Strukturflächen der ArcViewer-Umgebungen.
+//  PlatformShader - structural surfaces of the ArcViewer environments.
 // ==============================================================================
-//  Runde 09.10: ArcViewers ORIGINAL-Optik zurückgeholt (Port aus ArcViewer-main,
-//  minimiert): Basis-Helligkeit = FAKE-REFLEXION der Bloomfog-Textur (fresnel-
-  //  gewichteter Sample-Versatz entlang der Sicht-Normale — „schwarzes Glas, das
-//  vom Lichtshow-Glühnebel reflektiert wird"), plus Ambient, Textur, Laserlicht
-//  (LightHandler) und der MrSaber-Lightshow-Tint (`_EnvironmentTint`).
-//  Der Bloomfog-Nebel (BLOOM_HEIGHT_FOG_APPLY) blendet alles in den weichen
-//  Glühnebel. Vorher: statische Basisfarbe ohne Bloomfog-Lesen → matt.
-//  Bewusst OHNE Normal-Map-Zweig (Unity-Quad hat keine Tangenten; die TBN-
-//  Rechnung des Originals bräuchte sie — Reflexion läuft über die Mesh-Normale).
-//  Property-Namen bleiben identisch (gleiche Materialien).
+//  Round 09.10: ArcViewer's ORIGINAL look restored (port from ArcViewer-main,
+//  minimized): base brightness = FAKE REFLECTION of the Bloomfog texture (fresnel-
+  //  weighted sample offset along the view normal - "black glass that
+//  is reflected by the lightshow glow fog"), plus ambient, texture, laser light
+//  (LightHandler) and the MrSaber lightshow tint (`_EnvironmentTint`).
+//  The Bloomfog fog (BLOOM_HEIGHT_FOG_APPLY) blends everything into the soft
+//  glow fog. Previously: static base color without reading Bloomfog -> dull.
+//  Deliberately WITHOUT a normal-map branch (Unity quad has no tangents; the original's
+//  TBN math would need them - reflection runs via the mesh normal).
+//  Property names stay identical (same materials).
 // ==============================================================================
 Shader "Custom/PlatformShader"
 {
@@ -18,7 +18,6 @@ Shader "Custom/PlatformShader"
     {
         [HDR]_LaserColor ("Laser Color", Color) = (0,0,0,0)
         _ColorMult ("Laser Color Multiplier", float) = 1
-        _BaseColor ("Base Color", Color) = (0.055,0.065,0.09,1)
         _MainTex ("Main Texture", 2D) = "white" {}
         _TextureDistance ("Max Texture Distance", float) = 100.0
         _NormalMap ("Normal Map", 2D) = "bump" {}
@@ -65,7 +64,6 @@ Shader "Custom/PlatformShader"
             float4 _MainTex_ST;
 
             fixed4 _LaserColor;
-            fixed4 _BaseColor;
             float _ColorMult;
             float _TextureDistance, _NormalDistance;
             float _FogStartOffset, _FogScale;
@@ -73,10 +71,9 @@ Shader "Custom/PlatformShader"
             float _AmbientStrength;
             float _ReflectionStrength;
 
-            // 0 = Modus „Default" (kein Reflexionsglanz), 1 = „Animiert".
-            // (`_EnvironmentTint` wird bewusst NICHT mehr konsumiert — der globale Tint
-            //  färbte jede Fläche gleich; Farbe kommt nur über die Reflexion.)
-            uniform float _ProbeReflStrength;
+            // 0 = mode "Default" (no reflection gloss), 1 = "Animated".
+            // (`_EnvironmentTint` is deliberately NO longer consumed - the global tint
+            //  colored every surface the same; color only comes via the reflection.)
 
             v2f vert(appdata v)
             {
@@ -86,7 +83,7 @@ Shader "Custom/PlatformShader"
                 o.worldNormal = mul((float3x3)unity_ObjectToWorld, v.normal);
 
                 BLOOM_FOG_INITIALIZE_VERT(o, v.vertex);
-                o.fogCoord = 0; // wird im Fragment aus screenPos bestimmt (Init. gegen Shader-Warnung)
+                o.fogCoord = 0; // is determined in the fragment from screenPos (init. against shader warning)
                 return o;
             }
 
@@ -97,21 +94,21 @@ Shader "Custom/PlatformShader"
                 float3 cameraOffset = _WorldSpaceCameraPos - i.worldPos;
                 float cameraDistance = length(cameraOffset);
 
-                // RAUM-lokale Entfernung (Runde 10.11): Der Textur→Reflexions-Übergang
-                // wächst/schrumpft mit der Bühne (gleiche RELATIVE Optik wie bei Skalierung 1).
-                // Vorher: echte Welt-Entfernung → beim Skalieren kippten ferne Flächen früher
-                // zur reinen Reflexion und verfärbten sich (Geräte-Feedback „während des
-                // Vorganges"). Wie der Nebel in BloomFog.cginc über _RoomScale.
+                // ROOM-local distance (Round 10.11): The texture->reflection transition
+                // grows/shrinks with the stage (same RELATIVE look as at scale 1).
+                // Previously: real world distance -> when scaling, distant surfaces flipped earlier
+                // to pure reflection and became discolored (device feedback "during the
+                // process"). Like the fog in BloomFog.cginc via _RoomScale.
                 float roomScale = max(_RoomScale, 0.001);
                 float cameraDistanceLocal = cameraDistance / roomScale;
 
                 float2 bloomfogRes = _BloomfogTex_TexelSize.xy;
                 float3 worldNormal = normalize(i.worldNormal);
 
-                // Fake-Reflexion (Original): Sample-Position der Bloomfog-Textur in
-                // Pixelraster-Koordinaten entlang der Sicht-Normale verschieben — der
-                // Versatz skaliert mit dem Fresnel-Winkel.
-                float3 viewNormal = mul((float3x3)UNITY_MATRIX_V, worldNormal);
+                // Fake reflection (original): shift the Bloomfog texture sample position in
+                // pixel-grid coordinates along the view normal - the
+                // offset scales with the Fresnel angle.
+                float3 viewNormal = normalize(mul((float3x3)_BloomfogCaptureV, worldNormal));   // stage-locked (capture view), never UNITY_MATRIX_V
                 float3 cameraDir = cameraOffset / cameraDistance;
 
                 float2 originalFogCoord = (i.fogCoord * 2) - 1;
@@ -124,43 +121,33 @@ Shader "Custom/PlatformShader"
                 screenReflectPos.y /= bloomfogRes;
                 float2 screenReflectUV = (screenReflectPos + 1) * 0.5;
 
-                // Mindest-Anteil klein halten: Der Großteil der Fake-Reflexion kommt über den
-                // Fresnel-Winkel (streifender Blick = starke Reflexion). Bei senkrechtem Blick
-                // (Arena-Boden aus der Nähe) bleibt die Fläche dadurch GRAU statt einer großen
-                // farbigen Fläche (Nutzer-Feedback 09.10j).
+                // Keep minimum share small: most of the fake reflection comes via the
+                // Fresnel angle (grazing view = strong reflection). At a perpendicular view
+                // (arena floor up close) the surface therefore stays GRAY instead of a large
+                // colored area (user feedback 09.10j).
                 float reflectionMult = _ReflectionStrength * (0.18f + 0.82f * (1.0f - fresnel));
 
-                // Basis = die Reflexion des Glühnebels (Original: „strictly reflections")
+                // Base = the reflection of the glow fog (original: "strictly reflections")
                 fixed4 col = BLOOM_FOG_SAMPLE(screenReflectUV) * reflectionMult;
-                col.rgb += _BaseColor.rgb;
+                // No own colour: a stage surface is only visible through reflected light.
 
-                // Ambient je Flächennormale (Sky/Equator/Ground der Szene)
+                // Ambient per surface normal (sky/equator/ground of the scene)
                 fixed4 skyCol = unity_AmbientSky * clamp(worldNormal.y, 0, 1);
                 fixed4 equatorCol = unity_AmbientEquator * (1 - abs(worldNormal.y));
                 fixed4 groundCol = unity_AmbientGround * abs(clamp(worldNormal.y, -1, 0));
                 col += (skyCol + equatorCol + groundCol) * _AmbientStrength;
 
-                // Albedo-Textur (nahe = getönt, fern = Reflexion pur, wie Original) —
-                // in RAUM-lokaler Metrik, damit der Übergang beim Skalieren stabil bleibt.
+                // Albedo texture (near = tinted, far = pure reflection, like original) -
+                // in ROOM-local metric, so that the transition stays stable when scaling.
                 col = lerp(col * tex2D(_MainTex, i.uv), col, clamp(cameraDistanceLocal / _TextureDistance, 0.001, 1));
 
-                // Laserlicht (LightHandler). Der frühere GLOBALE `_EnvironmentTint`-Zusatz ist
-                // bewusst ENTFERNT: er färbte JEDE Fläche mit derselben Ringfarbe ein („eine
-                // Lichtquelle färbt alles gleich") und ließ die Arena flächig blinken. Farbe
-                // kommt jetzt ausschließlich über die (Fake-)Reflexion.
+                // Laser light (LightHandler). The former GLOBAL `_EnvironmentTint` addition is
+                // deliberately REMOVED: it tinted EVERY surface with the same ring color ("one
+                // light source colors everything the same") and made the arena blink over the whole area. Color
+                // now comes exclusively via the (fake) reflection.
                 col.rgb += _LaserColor.rgb * _LaserColor.a * _ColorMult;
 
-                // ECHTE Umgebungs-Reflexion aus der Reflection-Probe (`unity_SpecCube0`, URP):
-                // der spiegelnde Boden zeigt die Neon-Bühne (Beat-Saber-Look). Nur „Animiert".
-                // Schärferer Mip (1 statt 2) → sichtbare Reflexionen statt Farbbrei.
-                float3 viewDir = normalize(_WorldSpaceCameraPos - i.worldPos);
-                float3 reflDir = reflect(-viewDir, worldNormal);
-                half4 probeSample = UNITY_SAMPLE_TEXCUBE_LOD(unity_SpecCube0, reflDir, 1.0);
-                half3 probeCol = DecodeHDR(probeSample, unity_SpecCube0_HDR);
-                float probeGloss = _ProbeReflStrength * _ReflectionStrength * (0.35f + 0.65f * (1.0f - fresnel));
-                col.rgb += saturate(probeCol) * probeGloss;
-
-                // Bloomfog-Nebel (Nahbereich → weicher Glühnebel)
+                // Bloomfog fog (near range -> soft glow fog)
                 BLOOM_HEIGHT_FOG_APPLY(i, col, _FogStartOffset, _FogScale, _FogHeightOffset, _FogHeightScale);
 
                 col.a = 1;

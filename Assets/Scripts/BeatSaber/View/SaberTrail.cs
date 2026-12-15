@@ -1,22 +1,22 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
-    /// <summary>Prozedurales Klingen-Trail (Mesh-Ribbon) im ArcViewer-Stil.</summary>
+    /// <summary>Procedural blade trail (mesh ribbon) in ArcViewer style.</summary>
     [DefaultExecutionOrder(0)]
     public sealed class SaberTrail : MonoBehaviour
     {
-        /// <summary>Klingen-Basis (Griffseite) — eine Bandkante.</summary>
+        /// <summary>Blade base (grip side) - one ribbon edge.</summary>
         public Transform BasePoint;
-        /// <summary>Klingenspitze — andere Bandkante.</summary>
+        /// <summary>Blade tip - the other ribbon edge.</summary>
         public Transform TipPoint;
-        /// <summary>Lebensdauer des Bandes in Sekunden (ArcViewer `sabertraillength` = 0,1).
-        /// Kurz halten, sonst wird das Band bei schnellen Schwüngen LÄNGER als die Klinge.</summary>
+        /// <summary>Lifetime of the ribbon in seconds (ArcViewer `sabertraillength` = 0.1).
+        /// Keep it short, otherwise the ribbon becomes LONGER than the blade during fast swings.</summary>
         public float TrailTime = 0.1f;
         /// <summary>Maximale Samples (ArcViewer `sabertrailsegments`, 10..100).</summary>
         public int MaxSamples = 48;
-        /// <summary>Mindestweg der Spitze zwischen zwei Samples (Meter).</summary>
+        /// <summary>Minimum distance of the tip between two samples (meters).</summary>
         public float MinVertexDistance = 0.012f;
 
         private struct Sample
@@ -53,7 +53,7 @@ namespace BeatSaber
             return trail;
         }
 
-        /// <summary>Band leeren (Menü/Pause/Einfahren) — verhindert in der Luft hängende Spuren.</summary>
+        /// <summary>Clear the ribbon (menu/pause/retract) - prevents trails hanging in the air.</summary>
         public void Clear()
         {
             _samples.Clear();
@@ -61,7 +61,7 @@ namespace BeatSaber
             if (_mesh != null) _mesh.Clear();
         }
 
-        /// <summary>Sichtbarkeit schalten (Einfahren/Menü).</summary>
+        /// <summary>Toggle visibility (retract/menu).</summary>
         public void SetVisible(bool visible)
         {
             _visible = visible;
@@ -85,7 +85,7 @@ namespace BeatSaber
                 if (_samples.Count > MaxSamples) _samples.RemoveAt(0);
             }
 
-            // Alte Samples verwerfen.
+            // Discard old samples.
             while (_samples.Count > 0 && now - _samples[0].Time > TrailTime) _samples.RemoveAt(0);
 
             BuildMesh();
@@ -97,23 +97,23 @@ namespace BeatSaber
             if (n < 2) { _mesh.Clear(); return; }
 
             _verts.Clear(); _uvs.Clear(); _colors.Clear(); _tris.Clear();
-            // WICHTIG (ArcViewer): u = 0 am NEUESTEN Sample, u = 1 am ältesten. Die
-            // Trail-Texture blendet entlang u ab — sonst wäre der alte Teil am hellsten
-            // („Schweif je weiter weg desto deutlicher").
+            // IMPORTANT (ArcViewer): u = 0 at the NEWEST sample, u = 1 at the oldest. The
+            // trail texture fades along u - otherwise the old part would be the brightest
+            // ("tail the farther away the more distinct").
             for (int i = 0; i < n; i++)
             {
-                float t = (float)i / (n - 1);   // 0 = ältestes, 1 = neuestes
+                float t = (float)i / (n - 1);   // 0 = oldest, 1 = newest
                 float u = 1f - t;
                 var s = _samples[i];
-                // WICHTIG: Mesh-Vertices sind LOKAL zum Trail-Objekt (das unter dem
-                // skalierten/gedrehten Schwert hängt). Weltpositionen müssen umgerechnet
-                // werden — sonst ist das Band verschoben/verzerrt (ArcViewer:
+                // IMPORTANT: mesh vertices are LOCAL to the trail object (which hangs under the
+                // scaled/rotated saber). World positions must be converted
+                // - otherwise the ribbon is offset/distorted (ArcViewer:
                 // `transform.InverseTransformPoint`).
                 _verts.Add(transform.InverseTransformPoint(s.Base));
                 _verts.Add(transform.InverseTransformPoint(s.Tip));
                 _uvs.Add(new Vector2(u, 0f));
                 _uvs.Add(new Vector2(u, 1f));
-                // Alpha-Fade über die Länge (zusätzlich zur Texture), neuestes = voll.
+                // alpha fade over the length (in addition to the texture), newest = full.
                 float a = Mathf.Clamp01(t * 1.2f);
                 _colors.Add(new Color(1f, 1f, 1f, a));
                 _colors.Add(new Color(1f, 1f, 1f, a));

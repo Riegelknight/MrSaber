@@ -1,15 +1,17 @@
 // ==============================================================================
-//  OcclusionMarker — No-op-Ersatz für ArcViewers Occlusion-Skript.
+//  OcclusionMarker - occlusion data provider for ArcViewer's LaserDataHandler.
 // ==============================================================================
-//  Wird von ArcViewers LaserDataHandler (GPU-Laser-Buffer für den
-//  DiffusePlatformShader) genutzt. MrSabers DiffusePlatformShader nutzt diese
-//  Buffer nicht mehr — die Datei existiert nur, damit die GUID-treue
-//  Szenen-Referenz sauber bindet (sonst „missing script …"-Warnung).
-//  Felder 1:1 wie im Original, damit Szenenwerte binden.
+//  Used by ArcViewer's LaserDataHandler (GPU laser/occlusion buffer). NOTE: the
+//  DiffusePlatformShader DOES use these buffers (see LaserDataHandler.OnEnable
+//  + DiffusePlatformShader `_OcclusionColors/_OcclusionOrigins`) - they provide
+//  the soft shadow falloff of the laser beams on the platform. The class exists
+//  so that the GUID-faithful scene reference binds cleanly (otherwise
+//  "missing script ..." warning). Fields 1:1 as in the original, so that scene
+//  values bind.
 // ==============================================================================
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class OcclusionMarker : MonoBehaviour
     {
@@ -21,7 +23,7 @@ namespace BeatSaber.Environment
 
         private void OnEnable()
         {
-            // Nach Aktivierung muss der LaserDataHandler den Marker neu berechnen.
+            // After activation the LaserDataHandler must recompute the marker.
             Dirty = true;
         }
     }

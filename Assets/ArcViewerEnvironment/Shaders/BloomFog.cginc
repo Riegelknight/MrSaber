@@ -8,15 +8,19 @@ uniform float _CustomFogHeightFogStartY;
 uniform float _CustomFogHeightFogHeight;
 uniform float2 _FogTextureToScreenRatio;
 
-// VP der RAUM-verankerten Erfassungskamera (09.10o). Die Erfassung hängt fest am
-// Raum-Anker — jede Nebel-/Reflexionsprobe wird dadurch bühnenfest: Raum-Drehung/-Versatz
-// (Menü/Joystick) dreht alles mit, Kopf-/Körperbewegung des Spielers dreht NICHTS.
+// VP of the ROOM-anchored capture camera (09.10o). The capture is fixed to the
+// room anchor - every fog/reflection sample thereby becomes stage-locked: room rotation/-offset
+// (menu/joystick) rotates everything with it, the player's head/body movement rotates NOTHING.
 uniform float4x4 _BloomfogCaptureVP;
+// View matrix of the same capture camera (world -> capture view). The fake reflection shifts the
+// fog sample along the normal IN THIS SPACE, so reflections stay stage-locked. UNITY_MATRIX_V (the
+// eye) made them slide whenever the head or the room (stick rotation) turned against the stage.
+uniform float4x4 _BloomfogCaptureV;
 
-// Raum-Metrik des EnvironmentDirector (Eltern-Kind an `_gameRoot`): Nebel-Band,
-// Nebel-Dämpfung und Erfassung folgen der RAUM-Skalierung/-Lage. Bei Skalierung 1
-// und Raum-Y 0 sind diese Werte neutral (exakt ArcViewer), bei anderem Raum wächst/
-// schrumpft der Nebel mit der Bühne. _RoomScale > 0, sonst wird 1 angenommen.
+// Room metric of the EnvironmentDirector (parent-child on `_gameRoot`): fog band,
+// fog attenuation and capture follow the ROOM scaling/-position. At scale 1
+// and room Y 0 these values are neutral (exactly ArcViewer), at a different room the fog grows/
+// shrinks with the stage. _RoomScale > 0, otherwise 1 is assumed.
 uniform float _RoomScale;
 uniform float4 _RoomAnchorPos;
 
@@ -29,8 +33,11 @@ inline float2 ConvertUV(float2 uv)
 }
 
 inline float2 GetFogCoord(float3 worldPos) {
-  // Weltpunkt -> UV im Sichtfeld der (raumfesten) Erfassungskamera.
+  // World point -> UV in the field of view of the (room-locked) capture camera.
   float4 clip = mul(_BloomfogCaptureVP, float4(worldPos, 1.0));
+  // Behind the capture camera the division flips the point back into the image and it
+  // picked up glow from the opposite side: such points get the (faded = black) corner.
+  if (clip.w <= 0.0001) return ConvertUV(float2(0.0, 0.0));
   float2 uv = clip.xy / clip.w;
   uv = uv * 0.5 + 0.5;
   #if UNITY_UV_STARTS_AT_TOP
@@ -41,8 +48,8 @@ inline float2 GetFogCoord(float3 worldPos) {
 }
 
 inline float GetHeightFogIntensity(float3 worldPos, float fogHeightOffset, float fogHeightScale) {
-  // Welt-Y in RAUM-lokale Höhe übersetzen: (Welt-Y − Raum-Y) / Raum-Skalierung.
-  // Das Nebel-Band liegt damit relativ zur Bühne und skaliert mit ihr.
+  // Translate world Y to ROOM-local height: (world Y - room Y) / room scaling.
+  // The fog band is thereby relative to the stage and scales with it.
   float roomScale = max(_RoomScale, 0.001);
   float localY = (worldPos.y - _RoomAnchorPos.y) / roomScale;
   float heightFogIntensity = _CustomFogHeightFogHeight + _CustomFogHeightFogStartY;
@@ -53,8 +60,8 @@ inline float GetHeightFogIntensity(float3 worldPos, float fogHeightOffset, float
 }
 
 inline float GetFogIntensity(float3 distance, float fogStartOffset, float fogScale) {
-  // Entfernung in RAUM-lokaler Metrik: bei doppeltem Raum beginnt der Nebel doppelt
-  // so weit entfernt (er wächst/schrumpft mit der Bühne).
+  // Distance in ROOM-local metric: at double the room the fog begins twice
+  // as far away (it grows/shrinks with the stage).
   float roomScale = max(_RoomScale, 0.001);
   float3 localDist = distance / roomScale;
   float fogIntensity = max(dot(localDist, localDist) + -fogStartOffset, 0);

@@ -1,16 +1,16 @@
-// GameManager: Speichern und Laden (Save, Highscores).
+// GameManager: Saving and loading (save, highscores).
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     public sealed partial class GameManager
     {
         // ======================================================================
-        // Persistenz
+        // Persistence
         // ======================================================================
         private void LoadSave()
         {
@@ -24,7 +24,7 @@ namespace BeatSaber
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[BeatSaber] Save laden fehlgeschlagen: " + ex.Message);
+                Debug.LogWarning("[QuestSaber] Loading save failed: " + ex.Message);
             }
 
             _save.Players ??= new List<PlayerProfile>();
@@ -37,8 +37,8 @@ namespace BeatSaber
                     p.Scale = GameConfig.HeightCmToScale(p.HeightCm);
                 if (oldHeight) p.HeightCm = 0f;
                 p.Scale = Mathf.Clamp(p.Scale, GameConfig.ScaleMin, GameConfig.ScaleMax);
-                // Run-and-Play „Lauf-Tempo": alte Saves ohne Feld haben 0 → Default 1 (echter
-                // Lock), sonst auf den gültigen Bereich klemmen.
+                // Run-and-Play "run speed": old saves without the field have 0 -> default 1 (real
+                // lock), otherwise clamp to the valid range.
                 if (p.RunComfort <= 0.01f) p.RunComfort = GameConfig.RunComfortDefault;
                 p.RunComfort = Mathf.Clamp(p.RunComfort, GameConfig.RunComfortMin, GameConfig.RunComfortMax);
             }
@@ -47,11 +47,11 @@ namespace BeatSaber
                 _save.BackgroundMode = (int)Environment.BackgroundMode.Default;
             _save.BackgroundMode = Mathf.Clamp(_save.BackgroundMode, 0, 2);
             _save.PassthroughDisabled = false;
-            // Run and Play erzwingt die Raum-Mitnahme auch nach einem Neustart.
+            // Run and Play forces room following even after a restart.
             if (_save.RunAndPlay) _save.RoomFollowsPlayer = true;
         }
 
-        /// <summary>Gespeicherte Schwierigkeits-Wahl je Lied auf die Lieder anwenden (nach dem Song-Scan).</summary>
+        /// <summary>Apply the saved difficulty choice per song to the songs (after the song scan).</summary>
         private void RestoreDifficultyChoices()
         {
             foreach (var choice in _save.DifficultyChoices)
@@ -70,7 +70,7 @@ namespace BeatSaber
             }
         }
 
-        /// <summary>Aktuelle Schwierigkeits-Wahl des Lieds global speichern (bleibt nach Neustart aktiv).</summary>
+        /// <summary>Save the current difficulty choice of the song globally (stays active after a restart).</summary>
         private void SaveDifficultyChoice()
         {
             if (_current == null || _current.CurrentDifficulty == null) return;
@@ -118,11 +118,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Einmal-Migration (12.10.2026): Der frühere harte Audio-Kalibrierwert −85 ms ist
-        /// jetzt in der Noten-Uhr eingebacken (<see cref="GameConfig.AudioLatencyBaseMs"/> =
-        /// 275 ms) und der Regler startet bei 0. Ein gespeicherter Alt-Wert würde doppelt
-        /// kompensieren — daher wird er einmalig auf 0 gezogen (nur solange die Migration
-        /// noch nicht gelaufen ist, danach bleibt eine Feinkorrektur erhalten).
+        /// One-time migration: the former hard audio calibration value -85 ms is
+        /// now baked into the note clock (<see cref="GameConfig.AudioLatencyBaseMs"/> =
+        /// 275 ms) and the slider starts at 0. A saved old value would
+        /// compensate twice - therefore it is pulled to 0 once (only as long as the migration
+        /// has not yet run, afterwards a fine correction is preserved).
         /// </summary>
         private void MigrateAudioOffset()
         {
@@ -137,7 +137,7 @@ namespace BeatSaber
         {
             if (_save.Players.Count == 0)
             {
-                _save.Players.Add(new PlayerProfile { Name = "Spieler 1" });
+                _save.Players.Add(new PlayerProfile { Name = "Player 1" });
             }
             PlayerProfile selected = null;
             foreach (var p in _save.Players)
@@ -155,10 +155,10 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Persistenz anfordern (Werte stehen SOFORT im Speicher-Zustand). Der eigentliche
-        /// Datei-Write wird gebündelt (max. 1× pro Sekunde, siehe SaveThrottleSeconds) —
-        /// dadurch kein Main-Thread-Disk-I/O bei jedem Rekord-Schnitt. Offene Änderungen
-        /// werden beim Liedende (OnSongEnded) und bei Quit zuverlässig geflusht.
+        /// Request persistence (values are in the in-memory state IMMEDIATELY). The actual
+        /// file write is batched (max. 1x per second, see SaveThrottleSeconds) -
+        /// this avoids main-thread disk I/O on every record cut. Pending changes
+        /// are reliably flushed at song end (OnSongEnded) and on quit.
         /// </summary>
         private void Save()
         {
@@ -167,7 +167,7 @@ namespace BeatSaber
             FlushSave();
         }
 
-        /// <summary>Save-Daten JETZT auf die Platte schreiben (unabhängig vom Throttle).</summary>
+        /// <summary>Write save data to disk NOW (regardless of the throttle).</summary>
         private void FlushSave()
         {
             _savePending = false;
@@ -179,11 +179,11 @@ namespace BeatSaber
                     Directory.CreateDirectory(GameConfig.SaveRootPath);
                     _saveDirReady = true;
                 }
-                File.WriteAllText(GameConfig.ProfilesPath, JsonUtility.ToJson(_save, true));
+                File.WriteAllText(GameConfig.ProfilesPath, JsonUtility.ToJson(_save, false));
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[BeatSaber] Save schreiben fehlgeschlagen: " + ex.Message);
+                Debug.LogWarning("[QuestSaber] Writing save failed: " + ex.Message);
             }
         }
 

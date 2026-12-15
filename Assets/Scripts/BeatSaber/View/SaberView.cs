@@ -3,15 +3,15 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
 
-namespace BeatSaber
+namespace QuestSaber
 {
-    /// <summary>Schwert-/Handseite: Links = rot, Rechts = blau.</summary>
+    /// <summary>Saber/hand side: left = red, right = blue.</summary>
     public enum SaberSide { Left = 0, Right = 1 }
 
     /// <summary>
-    /// Schwert: Geometrie (Klinge + Griff), Pose-Historie für die Treffererkennung,
-    /// Klingenrichtungs-Historie für Anlauf/Durchzug (wie OpenSaberPlus `LightSaber.gd`),
-    /// Ein-/Ausfahren und Trail.
+    /// Saber: geometry (blade + grip), pose history for hit detection,
+    /// blade direction history for preswing/follow-through (like OpenSaberPlus `LightSaber.gd`),
+    /// retract/extend and trail.
     /// </summary>
     [DefaultExecutionOrder(-200)]
     public sealed class SaberView : MonoBehaviour
@@ -20,13 +20,13 @@ namespace BeatSaber
         public Material CrossSectionMaterial { get; private set; }
         public Transform Tip { get; private set; }
         public Transform BaseTrans { get; private set; }
-        /// <summary>Raum-Root, in dem die Klingenrichtung gemessen wird (wie die Noten).</summary>
+        /// <summary>Room root in which the blade direction is measured (like the notes).</summary>
         public Transform Room { get; set; }
 
-        /// <summary>Ankerpunkt für die Grifflabel-Beschriftung.</summary>
+        /// <summary>Anchor point for the grip label text.</summary>
         public Transform LabelAnchor { get; private set; }
 
-        /// <summary>Klingen-Radius und Enden in Root-Koordinaten (aus den echten Blade-Mesh-Bounds).</summary>
+        /// <summary>Blade radius and ends in root coordinates (from the real blade mesh bounds).</summary>
         public float BladeClashRadiusBase { get; private set; }
         public Vector3 BladeClashBaseLocal { get; private set; }
         public Vector3 BladeClashTipLocal { get; private set; }
@@ -44,13 +44,52 @@ namespace BeatSaber
             transform.localScale = _baseScale * _scaleMultiplier;
         }
 
-        // ---- Ein-/Ausfahren ----
+        /// <summary>
+        /// Applies (or re-applies) the saber mount from GameConfig. Called once from Build and
+        /// again whenever the player nudges something on the in-headset calibration page
+        /// because the mount has to follow the virtual controller: the root offset is
+        /// the measured aim-&gt;grip vector PLUS the (baked) controller model offset, so the saber
+        /// hilt keeps sitting centred in the controller grip.
+        ///
+        /// Direction: the blade leaves the root at elevation "pitch" above the anchor's forward
+        /// axis and azimuth "yaw" - 0/0 = straight ahead ("genau nach vorne"), +90 pitch = up.
+        /// The lateral offset, yaw and the model offset are MIRRORED per side (+left / -right),
+        /// exactly like the virtual controller models they have to match.
+        ///
+        /// The player's fine adjustment is a plain 3-axis POSITION delta in the same anchor
+        /// frame (SaberAlignOffset: X lateral/mirrored, Y up/down, Z forward/back) plus the three
+        /// angle deltas - together the six degrees of freedom of the "Saber X/Y/Z + pitch/yaw/roll"
+        /// rows. Nothing here is computed along the blade axis any more: "grip 5 mm lower" is a Y
+        /// nudge the player can reason about instead of a slide along a 47.7 deg tilted axis.
+        /// </summary>
+        public void ApplyMount()
+        {
+            float sgn = Side == SaberSide.Left ? 1f : -1f;
+
+            float pitch = GameConfig.SaberMountPitchUpDeg + GameConfig.SaberAlignPitchDeg;
+            float yaw = (GameConfig.SaberMountYawDeg + GameConfig.SaberAlignYawDeg) * sgn;
+            float roll = GameConfig.SaberMountRollDeg + GameConfig.SaberAlignRollDeg;
+
+            Vector3 o = GameConfig.SaberMountLocalOffset;
+            Vector3 m = GameConfig.ControllerModelLocalOffset;
+            Vector3 d = GameConfig.SaberAlignOffset;
+            Vector3 pos = new Vector3((o.x + m.x) * sgn, o.y + m.y, o.z + m.z);
+            pos += new Vector3(d.x * sgn, d.y, d.z);
+
+            transform.localPosition = pos;
+            // The X rotation is 90 - pitch because the saber model's blade runs along ITS +Y
+            // (SaberView root frame): Euler.x = 90 - pitch puts that axis `pitch` degrees above
+            // the anchor's forward axis.
+            transform.localRotation = Quaternion.Euler(90f - pitch, yaw, roll);
+        }
+
+        // ---- Retract/extend ----
         public bool Retracted { get; private set; }
         private float _retractTarget = 1f;
         private const float RetractBladeScale = 0.02f;
         private const float RetractLerpSpeed = 14f;
 
-        // ---- Pose-Historie (LateUpdate, also genau die gezeichnete Pose) ----
+        // ---- Pose history (LateUpdate, i.e. exactly the drawn pose) ----
         private Vector3 _prevBasePos, _prevTipPos;
         private Vector3 _curBasePos, _curTipPos;
         private float _prevSampleTime, _curSampleTime;
@@ -62,31 +101,31 @@ namespace BeatSaber
         public Vector3 CurrentTipPosition => _curTipPos;
         public bool HasCurrentPose => _hasCurPose;
         public bool HasPreviousPose => _hasPrevPose && _hasCurPose;
-        /// <summary>Score-Uhr-Abstand der beiden Posen (&lt;= 0 wenn ungültig).</summary>
+        /// <summary>Score-clock distance of the two poses (&lt;= 0 if invalid).</summary>
         public float SampleTimeDelta => _curSampleTime - _prevSampleTime;
 
-        // ---- Schwung-Bewertung: Klingenrichtungs-Historie ----
-        // 1:1 OpenSaberPlus (`LightSaber.gd`): Anlauf/Durchzug = größte Änderung der
-        // KLINGENRICHTUNG in einem Zeitfenster (±200 ms) um den Treffer — ebenen- und
-        // richtungsunabhängig, ohne Sättigung (deshalb gerade ≙ diagonal).
-        private const int DirHistorySize = 64;   // ≈ 1 s bei 72 Hz
+        // ---- Swing evaluation: blade direction history ----
+        // 1:1 OpenSaberPlus (`LightSaber.gd`): preswing/follow-through = largest change of the
+        // BLADE DIRECTION in a time window (±200 ms) around the hit - plane- and
+        // direction-independent, without saturation (therefore straight == diagonal).
+        private const int DirHistorySize = 64;   // ~1 s at 72 Hz
         private readonly float[] _dirTime = new float[DirHistorySize];
         private readonly Vector3[] _dirVec = new Vector3[DirHistorySize];
-        // Raum-lokale Klingenpositionen parallel zur Richtung — für die MITTE-Bewertung
-        // (nächster XY-Vorbeilauf der Klinge an der Notenmitte über das Messfenster).
+        // Room-local blade positions parallel to the direction - for the CENTER evaluation
+        // (closest XY pass of the blade at the note center over the measurement window).
         private readonly Vector3[] _dirBase = new Vector3[DirHistorySize];
         private readonly Vector3[] _dirTip = new Vector3[DirHistorySize];
-        private int _dirCount;   // gültige Einträge
-        private int _dirWrite;   // nächster Schreibindex
+        private int _dirCount;   // valid entries
+        private int _dirWrite;   // next write index
 
-        /// <summary>Raum-lokale Klingenrichtung der aktuellen Pose.</summary>
+        /// <summary>Room-local blade direction of the current pose.</summary>
         public Vector3 CurrentBladeDirectionLocal { get; private set; }
 
         /// <summary>
-        /// Größte Änderung (Grad) der Klingenrichtung im Score-Uhr-Fenster
-        /// [<paramref name="fromTime"/>, <paramref name="toTime"/>] gegenüber
+        /// Largest change (degrees) of the blade direction in the score-clock window
+        /// [<paramref name="fromTime"/>, <paramref name="toTime"/>] relative to
         /// <paramref name="reference"/>. 1:1 OpenSaberPlus `get_preswing_angle`
-        /// (Fenster VOR dem Treffer) bzw. `get_followthrough_angle` (danach).
+        /// (window BEFORE the hit) or `get_followthrough_angle` (after it).
         /// </summary>
         public float MaxBladeDeviation(Vector3 reference, float fromTime, float toTime)
         {
@@ -103,7 +142,7 @@ namespace BeatSaber
             return max;
         }
 
-        /// <summary>Merkt die Klingenrichtung + Positionen der aktuellen Pose auf der Score-Uhr.</summary>
+        /// <summary>Records the blade direction + positions of the current pose on the score clock.</summary>
         private void RecordBladeDirection()
         {
             Vector3 d = _curTipPos - _curBasePos;
@@ -134,11 +173,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Nächster XY-Vorbeilauf der Klingen-LINIE an der Note (<paramref name="centerLocalXY"/>,
-        /// Raum-Lokal, nur Bildschirm-Ebene) im Score-Uhr-Fenster [<paramref name="fromTime"/>,
-        /// <paramref name="toTime"/>]. Liefert die kleinste 2D-Distanz (Basis-Einheiten). Damit
-        /// ist die MITTE-Bewertung unabhängig vom Bewertungszeitpunkt: Gemessen wird, wie nah die
-        /// Klinge der Notenmitte WIRKLICH kam — nicht, wo sie in einem einzelnen Frame stand.
+        /// Closest XY pass of the blade LINE at the note (<paramref name="centerLocalXY"/>,
+        /// room-local, screen plane only) in the score-clock window [<paramref name="fromTime"/>,
+        /// <paramref name="toTime"/>]. Returns the smallest 2D distance (base units). This makes
+        /// the CENTER evaluation independent of the evaluation time: it measures how close the
+        /// blade REALLY came to the note center - not where it stood in a single frame.
         /// </summary>
         public float MinBladeCenterDeviation(Vector2 centerLocalXY, float fromTime, float toTime)
         {
@@ -158,10 +197,14 @@ namespace BeatSaber
                 float dev = Vector2.Distance(centerLocalXY, pa + ab * k);
                 if (dev < min) min = dev;
             }
-            return min == float.MaxValue ? 0f : min;
+            // No sample inside the window -> UNMEASURED, not "perfect". Returning 0 here
+            // mapped to the full 15 center points for swing that was never observed
+            // (e.g. the first cut right after the saber was extended). float.MaxValue
+            // saturates the caller's Clamp01 to 0 center points instead.
+            return min == float.MaxValue ? float.MaxValue : min;
         }
 
-        // Geglättete SPITZEN-Geschwindigkeit (Welt, 5-Frame-Mittel) für Schnittebene/Prüfung.
+        // Smoothed TIP velocity (world, 5-frame average) for the cut plane/check.
         private readonly Vector3[] _tipVelSamples = new Vector3[5];
         private int _tipVelIdx;
         private Vector3 _tipVelocity;
@@ -175,7 +218,7 @@ namespace BeatSaber
         }
 
         // ======================================================================
-        // Aufbau
+        // Construction
         // ======================================================================
 
         public static SaberView Build(SaberSide side, Transform anchor, Material crossSectionMaterial, Color glowColor)
@@ -184,29 +227,33 @@ namespace BeatSaber
             go.layer = GameConfig.SaberLayer;
             go.transform.SetParent(anchor, false);
 
-            // Geometrie nach SuperSaber: Klinge zeigt nach vorn (+Z), Griff mittig um den Controller.
-            // Handlage (PICO): 25° Hochneigung, 3 cm zurück entlang der Klingenachse.
-            const float SaberPitchUp = 25f;
-            const float SaberBackShift = 0.03f;
-            go.transform.localPosition = new Vector3(0f, 0f, -SaberBackShift);
-            go.transform.localRotation = Quaternion.Euler(90f - SaberPitchUp, 0f, 0f);
+            // Geometry per SuperSaber: blade points forward (+Z), grip centered on the controller.
+            // The mount itself lives in ApplyMount() because it has to be re-applied at runtime
+            // (the in-headset calibration page changes pitch/yaw/roll and the grip position
+            // without rebuilding the saber). All values there are MEASURED from the Quest 3
+            // Touch Plus model; the blade points FORWARD instead of along the handle.
+            // Revert saber scale to original (visual controller size only, not sabers)
             go.transform.localScale = new Vector3(0.75f, 0.5f, 0.75f);
 
             var view = go.AddComponent<SaberView>();
             view.Side = side;
             view._baseScale = go.transform.localScale;
+            view.ApplyMount();
 
-            // Grifflabel-Anker: achsenparallel, mit dem Kehrwert der Schwert-Skalierung.
+            // grip label anchor: axis-parallel, with the reciprocal of the saber scale.
+            // The local Z is NOT a free value any more: it must place the anchor exactly on the
+            // grip surface (GameConfig.GripLabelAnchorZ), otherwise the engraved text floats
+            // above the handle. See GameConfig for the measured grip radius.
             var labelGo = new GameObject("GripLabelAnchor");
             labelGo.transform.SetParent(go.transform, false);
-            labelGo.transform.localPosition = new Vector3(0f, 0f, -0.025f);
+            labelGo.transform.localPosition = new Vector3(0f, 0f, GameConfig.GripLabelAnchorZ);
             labelGo.transform.localRotation = Quaternion.identity;
             labelGo.transform.localScale = new Vector3(1f / go.transform.localScale.x, 1f / go.transform.localScale.y, 1f / go.transform.localScale.z);
             view.LabelAnchor = labelGo.transform;
 
-            // ArcViewer-Saber-Modell (Blade + Handle).
+            // ArcViewer saber model (blade + handle).
             Mesh bladeMesh = null, handleMesh = null;
-            var saberModel = Resources.Load<GameObject>("BeatSaberDemo/Models/Saber");
+            var saberModel = Resources.Load<GameObject>("QuestSaberDemo/Models/Saber");
             if (saberModel != null)
             {
                 foreach (var mf in saberModel.GetComponentsInChildren<MeshFilter>(true))
@@ -215,10 +262,10 @@ namespace BeatSaber
                     else if (mf.name == "Handle") handleMesh = mf.sharedMesh;
                 }
             }
-            Material saberBladeMat = MakeSaberMaterial("BeatSaberDemo/Materials/SaberBlade", glowColor, "SaberBlade");
-            Material saberHandleMat = MakeSaberMaterial("BeatSaberDemo/Materials/SaberHandle", glowColor, "SaberHandle");
+            Material saberBladeMat = MakeSaberMaterial("QuestSaberDemo/Materials/SaberBlade", glowColor, "SaberBlade");
+            Material saberHandleMat = MakeSaberMaterial("QuestSaberDemo/Materials/SaberHandle", glowColor, "SaberHandle");
 
-            // Griff.
+            // Grip.
             var grip = new GameObject("Grip");
             grip.layer = GameConfig.SaberLayer;
             grip.transform.SetParent(go.transform, false);
@@ -232,7 +279,7 @@ namespace BeatSaber
                 gripMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
 
-            // Griff-Oberseite schließen.
+            // Close the top of the grip.
             var gripCap = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             gripCap.name = "GripCap";
             gripCap.layer = GameConfig.SaberLayer;
@@ -247,7 +294,7 @@ namespace BeatSaber
                 capMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
 
-            // Klinge am Einfahr-Pivot (Basisende).
+            // blade at the extend pivot (base end).
             var pivot = new GameObject("BladePivot");
             pivot.transform.SetParent(go.transform, false);
             pivot.transform.localPosition = new Vector3(0f, 0.2f, 0f);
@@ -268,7 +315,7 @@ namespace BeatSaber
                 view._bladeRenderer = bladeMr;
             }
 
-            // Kollisions-Geometrie für Schwert↔Schwert/Wand aus dem Blade-Mesh.
+            // collision geometry for saber↔saber/wall from the blade mesh.
             if (bladeMesh != null)
             {
                 var b = bladeMesh.bounds;
@@ -284,7 +331,7 @@ namespace BeatSaber
                 view.BladeClashTipLocal = new Vector3(0f, 2.1f, 0f);
             }
 
-            // Schwert-Spitze und -Basis (Root-lokal): Basis 0,1 m, Spitze 2,1 (= 0,05 bzw. 1,05 m Welt).
+            // saber tip and base (root-local): base 0.1 m, tip 2.1 (= 0.05 and 1.05 m world, respectively).
             var tipGo = new GameObject("Tip");
             tipGo.transform.SetParent(go.transform, false);
             tipGo.transform.localPosition = new Vector3(0f, 2.1f, 0f);
@@ -303,7 +350,7 @@ namespace BeatSaber
         }
 
         // ======================================================================
-        // Frame-Kern
+        // Frame core
         // ======================================================================
 
         private void Update()
@@ -347,7 +394,7 @@ namespace BeatSaber
             ClearTipVelocity();
         }
 
-        /// <summary>Spitzen-Geschwindigkeit der aktuellen Pose (Welt, 5-Frame-Mittel).</summary>
+        /// <summary>Tip velocity of the current pose (world, 5-frame average).</summary>
         private void UpdateVelocity()
         {
             if (!_hasPrevPose) return;
@@ -372,7 +419,7 @@ namespace BeatSaber
         }
 
         // ======================================================================
-        // Ein-/Ausfahren, Trail
+        // Retract/extend, trail
         // ======================================================================
 
         public void SetRetracted(bool retracted)
@@ -415,7 +462,7 @@ namespace BeatSaber
         }
 
         // ======================================================================
-        // Materialien
+        // Materials
         // ======================================================================
 
         private static Material MakeFlatMaterial(Color color, string name)
@@ -447,7 +494,7 @@ namespace BeatSaber
 
         private static Material MakeSaberTrailMaterial(Color color)
         {
-            var baseMat = Resources.Load<Material>("BeatSaberDemo/Materials/SaberTrail");
+            var baseMat = Resources.Load<Material>("QuestSaberDemo/Materials/SaberTrail");
             Material mat;
             if (baseMat != null) mat = new Material(baseMat) { name = "SaberTrail" };
             else
@@ -458,7 +505,7 @@ namespace BeatSaber
             if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
             if (mat.HasProperty("_Color")) mat.SetColor("_Color", color);
             if (mat.HasProperty("_Brightness")) mat.SetFloat("_Brightness", 1f);
-            var tex = Resources.Load<Texture2D>("BeatSaberDemo/Textures/DefaultTrail");
+            var tex = Resources.Load<Texture2D>("QuestSaberDemo/Textures/DefaultTrail");
             if (tex != null)
             {
                 if (mat.HasProperty("_TrailTexture")) mat.SetTexture("_TrailTexture", tex);
@@ -483,10 +530,14 @@ namespace BeatSaber
             {
                 var d = _devices[i];
                 if (!d.isValid) continue;
+                // The XR device pose is in TRACKING space, i.e. relative to the XR
+                // Origin - exactly like the local transform of the XRI controller objects
+                // (children of "Camera Offset"). Writing it as a WORLD pose displaced the
+                // sabers by the rig's world offset. Set the LOCAL pose instead.
                 if (d.TryGetFeatureValue(CommonUsages.devicePosition, out Vector3 pos))
-                    transform.position = pos;
+                    transform.localPosition = pos;
                 if (d.TryGetFeatureValue(CommonUsages.deviceRotation, out Quaternion rot))
-                    transform.rotation = rot;
+                    transform.localRotation = rot;
                 break;
             }
         }

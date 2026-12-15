@@ -1,28 +1,28 @@
 // ==============================================================================
-//  AutoLightshow — erzeugt eine Standard-Lichtshow für Maps OHNE eigene
-//  Lightshow-Dateien (die meisten Custom-Maps haben keine _lightshowEvents).
+//  AutoLightshow - generates a default lightshow for maps WITHOUT their own
+//  lightshow files (most custom maps have no _lightshowEvents).
 // ==============================================================================
-//  Vorbild SuperSaber: deren Songs haben eine feste, pro Song generierte
-//  Event-Tabelle. Hier bauen wir ein geschmackvolles 16/32-Beat-Muster aus den
-//  vorhandenen Palette-Farben (EnvironmentColorTable + Map-Env-Farben):
-//   - Ringe/Tunnel:      Farbwechsel Rot/Blau alle 8 Beats
-//   - Rückenlaser:       gegenphasig alle 8 Beats (bewegter Übergang)
-//   - Laser links/rechts: alle 4 Beats Flash, Seiten versetzt
-//   - Mitte:             Flash auf 16er-Akzent
-//   - Laser-Drehung:     alle 16 Beats neuer Richtungs-/Stop-Mix
-//   - Boost:             jede 2. Phrase (16 Beats an, 16 aus) → Twister-Puls
+//  Model SuperSaber: its songs have a fixed event table generated per song.
+//  Here we build a tasteful 16/32-beat pattern from the existing palette
+//  colors (EnvironmentColorTable + map env colors):
+//   - Rings/tunnel:      color change red/blue every 8 beats
+//   - Back lasers:       antiphase every 8 beats (hard on/off switches)
+//   - Lasers left/right: flash every 4 beats, sides offset
+//   - Center:            flash on 16th accent
+//   - Laser spin:        new direction/stop mix every 16 beats
+//   - Boost:             every 2nd phrase (16 beats on, 16 off) -> twister pulse
 //
-//  Alles in BEATS — die Umrechnung in Sekunden übernimmt EnvironmentClock.
-//  Kontext: Architektur siehe PROJECT_NOTES.md (Projektwurzel).
+//  Everything in BEATS - the conversion to seconds is handled by EnvironmentClock.
+//  Context: architecture see PROJECT_NOTES.md (project root).
 // ==============================================================================
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public static class AutoLightshow
     {
-        /// <summary>Füllt die parallelen Listen im Stil des Map-Parsers.</summary>
+        /// <summary>Fills the parallel lists in the style of the map parser.</summary>
         public static void Populate(List<LightEventType> types, List<float> beats,
                                     List<int> values, List<float> floats,
                                     List<bool> hasColor, List<Color> colors,
@@ -38,33 +38,34 @@ namespace BeatSaber.Environment
             float end = Mathf.CeilToInt(Mathf.Max(totalBeats, 64f) / 16f) * 16f + 32f;
             for (float b = 0f; b < end; b += 4f)
             {
-                bool half = (b % 8f) >= 4f;          // Phasenlage innerhalb von 8
-                bool sect = ((b % 16f) >= 8f);       // Phasenlage innerhalb von 16
+                bool half = (b % 8f) >= 4f;          // phase position within 8
+                bool sect = ((b % 16f) >= 8f);       // phase position within 16
                 int main = sect ? kRed : kBlue;
                 int anti = sect ? kBlue : kRed;
 
-                // Tunnel/Ringe: alle 8 Beats klare Farbe.
+                // Tunnel/rings: clear color every 8 beats.
                 if (b % 8f < 0.01f)
                     Add(types, beats, values, floats, hasColor, colors,
                         LightEventType.Rings, b, main);
 
-                // Rückenlaser: gegenphasig zu den Ringen, weicher Übergang.
+                // Back lasers: antiphase to the rings (hard color switch on/off - the
+                // AutoLightshow writes only solid on/off values, no transition events).
                 if (b % 8f < 0.01f)
                     Add(types, beats, values, floats, hasColor, colors,
                         LightEventType.BackLasers, b, anti);
 
-                // Laser-Fans: Flash-Viertel versetzt links/rechts.
+                // Laser fans: flash quarter offset left/right.
                 Add(types, beats, values, floats, hasColor, colors,
                     LightEventType.LeftRotatingLasers, b, half ? kBlueF : kRedF);
                 Add(types, beats, values, floats, hasColor, colors,
                     LightEventType.RightRotatingLasers, b + 2f, half ? kRedF : kBlueF);
 
-                // Mitte: nur auf 16er-Akzent.
+                // Center: only on 16th accent.
                 if (b % 16f < 0.01f)
                     Add(types, beats, values, floats, hasColor, colors,
                         LightEventType.CenterLights, b, kRedF);
 
-                // Laser-Drehung: alle 16 Beats neuer Mix (Richtung/Stop).
+                // Laser spin: new mix every 16 beats (direction/stop).
                 if (b % 16f < 0.01f)
                 {
                     int spin = ((b / 16f) % 3f) < 0.5f ? kOff : (sect ? kRed : kBlue);
@@ -74,7 +75,7 @@ namespace BeatSaber.Environment
                         LightEventType.RightRotationSpeed, b, spin == kOff ? kBlue : kOff);
                 }
 
-                // Boost: 16 Beats an, 16 Beats aus → Twister-Schübe.
+                // Boost: 16 beats on, 16 beats off -> twister pushes.
                 if (b % 32f < 0.01f)
                 {
                     boostBeats.Add(b);        boostVals.Add(true);

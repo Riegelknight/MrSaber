@@ -1,23 +1,24 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     public sealed class GripCurvedLabel : MonoBehaviour
     {
-        [Tooltip("Font für die Schrift (leer = BsUi-LegacyRuntime).")]
+        [Tooltip("Font for the text (empty = BsUi-LegacyRuntime).")]
         public Font font;
         public int fontSize = 64;
-        [Tooltip("Versalhöhe in Metern.")]
+        [Tooltip("Cap height in meters.")]
         public float capHeight = 0.008f;
-        [Tooltip("Abstand zur Griffachse in Metern (0 = flach).")]
-        public float curveRadius = 0.01875f;
-        [Tooltip("Maximaler Bogen um den Griff; lange Namen werden sonst kleiner skaliert.")]
+        [Tooltip("Distance to the grip axis in meters (0 = flat). Set at runtime from " +
+                 "GameConfig.GripLabelRadiusWorld so the text lies on the measured grip surface.")]
+        public float curveRadius = GameConfig.GripLabelRadiusWorld;
+        [Tooltip("Maximum arc around the grip; long names are otherwise scaled down.")]
         public float maxArcDegrees = 150f;
         public Color color = Color.white;
-        [Tooltip("Feinheit der Rundung (Streifen pro Glyphe).")]
+        [Tooltip("Fineness of the curvature (strips per glyph).")]
         [Range(1, 24)] public int subdivisions = 8;
-        [Tooltip("Zeichenreihenfolge (0 = Lichtkante, 1 = Gravur davor).")]
+        [Tooltip("Draw order (0 = light edge, 1 = engraving in front of it).")]
         public int sortOrder = 0;
 
         private MeshFilter _filter;
@@ -25,7 +26,7 @@ namespace BeatSaber
         private Material _material;
         private Mesh _mesh;
         private string _text = "";
-        private bool _onFontRebuild;   // Rekursions-Schutz (textureRebuilt -> Rebuild)
+        private bool _onFontRebuild;   // recursion guard (textureRebuilt -> Rebuild)
 
         public string Text { get { return _text; } }
 
@@ -47,8 +48,8 @@ namespace BeatSaber
             _onFontRebuild = true;
             try
             {
-                RefreshAtlas();                  // Material folgt dem neuen Atlas-Texture
-                if (_text.Length > 0) Rebuild(); // Metriken sind jetzt gültig -> Mesh bauen
+                RefreshAtlas();                  // material follows the new atlas texture
+                if (_text.Length > 0) Rebuild(); // metrics are now valid -> build mesh
             }
             finally
             {
@@ -75,8 +76,8 @@ namespace BeatSaber
 
         private Material MakeFontMaterial()
         {
-            // Material des dynamischen Fonts kopieren: enthält bereits den eingebauten
-            // „GUI/Text Shader" (Alpha-Atlas, Vertex-Farbe) und ist damit im Build sicher.
+            // Copy the dynamic font's material: it already contains the built-in
+            // "GUI/Text Shader" (alpha atlas, vertex color) and is thus safe in the build.
             Font f = font != null ? font : BsUi.Font();
             Material src = f != null ? f.material : null;
             Shader sh = src != null ? src.shader : Shader.Find("GUI/Text Shader");
@@ -92,7 +93,7 @@ namespace BeatSaber
             return mat;
         }
 
-        /// <summary>Setzt den Text und baut das Mesh nur bei Änderung neu.</summary>
+        /// <summary>Sets the text and rebuilds the mesh only on change.</summary>
         public void SetText(string value)
         {
             if (value == null) value = "";
@@ -105,7 +106,7 @@ namespace BeatSaber
             Rebuild();
         }
 
-        /// <summary>Baut das Mesh neu (z. B. nach Änderung von Farbe/Größe im Editor).</summary>
+        /// <summary>Rebuilds the mesh (e.g. after changing color/size in the editor).</summary>
         public void Rebuild()
         {
             EnsureRefs();
@@ -129,7 +130,7 @@ namespace BeatSaber
         }
     }
 
-    /// <summary>Baut das gekrümmte Text-Mesh (unterteilte Glyphen, Meter-Einheiten).</summary>
+    /// <summary>Builds the curved text mesh (subdivided glyphs, meter units).</summary>
     internal static class GripLabelMesh
     {
         private struct Glyph
@@ -143,7 +144,7 @@ namespace BeatSaber
         {
             mesh.Clear();
             if (font == null || string.IsNullOrEmpty(text)) return;
-            // Referenz 'H' für die Versalhöhe in den Atlas aufnehmen (Text enthält es nicht).
+            // Add reference 'H' for the cap height to the atlas (the text does not contain it).
             font.RequestCharactersInTexture("H", fontSize, FontStyle.Normal);
 
             var glyphs = new List<Glyph>();
@@ -154,8 +155,8 @@ namespace BeatSaber
             {
                 CharacterInfo ci;
                 if (!font.GetCharacterInfo(c, out ci, fontSize, FontStyle.Normal)) continue;
-                // ENGE Ink-Grenzen: `minY/maxY` liefern die Em-Box (inkl. Ober-/Unterlänge)
-                // und machen die Buchstaben unnötig klein; `vert` ist die enge Glyphen-Box.
+                // TIGHT ink bounds: `minY/maxY` return the em box (incl. ascender/descender)
+                // and make the letters unnecessarily small; `vert` is the tight glyph box.
 #pragma warning disable 0618
                 Rect v = ci.vert;
 #pragma warning restore 0618
@@ -179,9 +180,9 @@ namespace BeatSaber
 
             float rawH = Mathf.Max(0.0001f, maxY - minY);
 
-            // Referenz-VERSALHÖHE aus 'H' (enge Box, ohne Unterlängen). Ohne sie würde die
-            // Ober-/Unterlängen-Union des Wortes (z. B. 'g' mit Unterlänge) die Buchstaben
-            // zu klein skalieren — die Versalien wären nicht mehr `capHeight` hoch.
+            // Reference CAP HEIGHT from 'H' (tight box, without descenders). Without it the
+            // ascender/descender union of the word (e.g. 'g' with a descender) would scale the letters
+            // too small - the capitals would no longer be `capHeight` tall.
             float capUnits = rawH;
 #pragma warning disable 0618
             CharacterInfo hci;
@@ -194,15 +195,15 @@ namespace BeatSaber
 
             bool curved = curveRadius > 0.001f;
             float cap = Mathf.Max(0.0005f, capHeight);
-            // Die Krümmung wickelt die SCHRIFTHÖHE um den Griff. Damit die Enden nicht auf die
-            // Rückseite rutschen, wird die Höhe auf den erlaubten Bogen begrenzt.
+            // The curvature wraps the TEXT HEIGHT around the grip. So that the ends do not
+            // slip onto the back, the height is limited to the allowed arc.
             if (curved && maxArcDegrees > 1f)
             {
                 float maxCap = maxArcDegrees * Mathf.Deg2Rad * curveRadius;
                 if (maxCap < cap) cap = maxCap;
             }
-            float scale = cap / capUnits;                    // Font-Einheiten -> Meter
-            float R = curved ? curveRadius / scale : 1f;     // Wickelradius in Font-Einheiten
+            float scale = cap / capUnits;                    // font units -> meters
+            float R = curved ? curveRadius / scale : 1f;     // wrap radius in font units
             float cx = (minX + maxX) * 0.5f;
             float cy = (minY + maxY) * 0.5f;
 
@@ -215,7 +216,7 @@ namespace BeatSaber
             for (int gi = 0; gi < glyphs.Count; gi++)
             {
                 Glyph g = glyphs[gi];
-                int rows = curved ? sub : 1;   // Streifen entlang der Schrifthöhe (Wickelrichtung)
+                int rows = curved ? sub : 1;   // strips along the text height (wrap direction)
                 int baseIdx = verts.Count;
                 for (int r = 0; r <= rows; r++)
                 {
@@ -255,9 +256,9 @@ namespace BeatSaber
 
         private static Vector3 Curved(float a, float b, float R)
         {
-            // Die LESERICHTUNG (a) bleibt gerade; die SCHRIFTHÖHE (b) wird um die lokale
-            // X-Achse (nach der Wurzel-Drehung: die Griffachse) gewickelt. Krümmung nach +Z
-            // (zur Achse hin), damit die Schrift exakt am Zylinder anliegt.
+            // The READING DIRECTION (a) stays straight; the TEXT HEIGHT (b) is wrapped around the
+            // local X axis (after the root rotation: the grip axis). Curvature toward +Z
+            // (toward the axis) so that the text lies exactly on the cylinder.
             float phi = b / R;
             return new Vector3(a, R * Mathf.Sin(phi), R * (1f - Mathf.Cos(phi)));
         }

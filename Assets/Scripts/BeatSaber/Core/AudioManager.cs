@@ -2,48 +2,49 @@ using System;
 using System.Collections;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Spielt das aktuelle Lied (Demo aus Resources, echte Songs von der Brille via
-    /// UnityWebRequest). Liefert die FESTE Score-Uhr (feste Referenz für Hitboxen/Saber)
-    /// und die Darstellungs-Uhr (Score + Noten-Offset); der Audio-Ebenen-Offset verschiebt
-    /// nur die Musikwiedergabe. Dazu kleine Soundeffekte (ohne Offset).
+    /// Plays the current song (demo from Resources, real songs from the headset via
+    /// UnityWebRequest). Provides the FIXED score clock (fixed reference for hitboxes/sabers);
+    /// the visual clock is identical to it (the former note offset is folded into the
+    /// score clock), and the audio layer offset shifts
+    /// only the music playback. Plus small sound effects (without offset).
     /// </summary>
     public sealed class AudioManager : MonoBehaviour
     {
         private AudioSource _music;
-        // DSP-Verzögerungskeller der Musik (Audio-Offset) — liegt mit der Quelle auf dem
-        // Kind-Objekt [Music], damit ausschließlich die Musik verzögert wird.
+        // DSP delay cell of the music (audio offset) - sits with the source on the
+        // child object [Music], so that only the music is delayed.
         private AudioDelayFilter _delay;
 
-        // Drei getrennte Effekt-Quellen, weil die beiden Einsätze des Slice-Clips
-        // unterschiedlich GEKLOPPT werden (Tiefpass + Pitch gelten pro Quelle):
-        //   _sfx    — UI-Klick, ungefiltert (Originalton)
-        //   _hit    — Schwert↔Note: dumpf, tiefer, leise (direktes Treffergefühl)
-        //   _toggle — Schwert aus-/einfahren: VORDERER ABSCHNITT, beschleunigt, dumpfer
-        // Jede Effekt-Quelle liegt auf einem EIGENEN Kind-Objekt: ein AudioLowPassFilter
-        // wirkt auf ALLE AudioSources desselben GameObjects — ohne Trennung würde der
-        // dumpfe Schnitt-Ton auch Musik und UI-Klick mitfiltern.
+        // Three separate effect sources, because the two uses of the slice clip are
+        // SHAPED differently (low-pass + pitch apply per source):
+        //   _sfx    - UI click, unfiltered (original sound)
+        //   _hit    - saber<->note: muffled, deeper, quiet (direct hit feel)
+        //   _toggle - saber retract/extend: FRONT SECTION, sped up, more muffled
+        // Every effect source sits on its OWN child object: an AudioLowPassFilter
+        // affects ALL AudioSources of the same GameObject - without separation the
+        // muffled slice sound would also filter the music and UI click.
         private AudioSource _sfx;
         private AudioSource _hit;
         private AudioSource _toggle;
-        // (3) Musik-Tiefpass bei Kopf↔Wand-Kontakt; (4) Brutzel-Quelle.
+        // (3) Music low-pass on head<->wall contact; (4) sizzle source.
         private AudioLowPassFilter _wallMuffle;
         private AudioSource _sizzle;
 
-        /// <summary>Aktueller Audio-Offset in Sekunden (Menü „Audio-Offset", −300…+300).
-        /// Verschiebt AUSSCHLIESSLICH die hörbare Musik — die Noten-Uhr bewegt sich NIE
-        /// (die Basis-Verzögerung der Delay-Line gleicht den Spielraum nach unten aus).
-        /// Standard = 0: es gibt KEINEN harten Offset mehr — die am PICO 4 kalibrierten
-        /// 85 ms stecken in der Noten-Uhr (<see cref="GameConfig.AudioLatencyBaseMs"/>).
-        /// Synchron ist das Spiel bei Offset == AudioLatencyBaseMs.</summary>
+        /// <summary>Current audio offset in seconds (menu "Audio Offset", -300...+300).
+        /// Shifts ONLY the audible music - the note clock NEVER moves
+        /// (the base delay of the delay line compensates the headroom downward).
+        /// Default = 0: there is NO hard offset anymore - the 85 ms previously calibrated on the PICO 4
+        /// are inside the note clock (<see cref="GameConfig.AudioLatencyBaseMs"/>).
+        /// The game is in sync at offset == AudioLatencyBaseMs.</summary>
         public float AudioOffsetSeconds { get; private set; }
 
-        /// <summary>Setzt den Audio-Offset (Sekunden; ±300 ms im Menü, 5-ms-Schritte).
-        /// Wirkt AUSSCHLIESSLICH auf die hörbare Musik (AudioDelayFilter.SetOffset);
-        /// die Score-Uhr trägt die konstante Basis-Kompensation (siehe ScoreTime).
-        /// Kein Seek, kein Clip-Eingriff, keine Noten-Bewegung.</summary>
+        /// <summary>Sets the audio offset (seconds; +/-300 ms in the menu, 5 ms steps).
+        /// Affects ONLY the audible music (AudioDelayFilter.SetOffset);
+        /// the score clock carries the constant base compensation (see ScoreTime).
+        /// No seek, no clip intervention, no note movement.</summary>
         public void SetAudioOffset(float seconds)
         {
             if (seconds > GameConfig.AudioOffsetMaxMs / 1000f) seconds = GameConfig.AudioOffsetMaxMs / 1000f;
@@ -54,15 +55,20 @@ namespace BeatSaber
         }
 
         private bool _paused;
-        // Run-and-Play: eigene Pause (Stillstand/Rückwärts) und Wiedergaberate. Beide
-        // Zustände werden mit der Menü-Pause KOMBINIERT (ApplyPlaybackState) — keine
-        // Ebene überschreibt die andere.
+        // Run-and-Play: its own pause (standstill/backward) and playback rate. Both
+        // states are COMBINED with the menu pause (ApplyPlaybackState) - no
+        // layer overrides the other.
         private bool _runPaused;
         private float _runRate = 1f;
 
-        // Nachlauf der Audio-Uhr: Läuft die Datei natürlich aus, zählt die Uhr weiter.
-        // Sonst stünde sie bei "length - Delay" still und der Song-Ende-Schalter ließe
-        // bei positivem Delay nie auslösen (Endlos-Hängen).
+        // ---- smooth song clock (see AdvanceSmoothClock) ----
+        private float _smoothAudioTime;
+        private int _clockFrame = -1;
+        private bool _clockReady;
+
+        // Overrun of the audio clock: if the file runs out naturally, the clock keeps counting.
+        // Otherwise it would stand still at "length - delay" and the song-end switch would
+        // never trigger with a positive delay (endless hang).
         private bool _clockPastEnd;
         private float _clockPastEndBase;
         private float _clockPastEndWall;
@@ -74,10 +80,10 @@ namespace BeatSaber
 
         private void Awake()
         {
-            // Musik auf einem EIGENEN Kind-Objekt [Music]: Dort liegen Quelle, Wand-Tiefpass
-            // und der Audio-Offset-Delay-Filter. Ein Audio-Filter wirkt nur auf AudioSources
-            // DESSSELBEN GameObjects — dadurch wird ausschließlich die Musik verzögert/
-            // gefiltert, die SFX-Kinder (eigene Objekte) klingen unverändert sofort.
+            // Music on its OWN child object [Music]: the source, wall low-pass
+            // and the audio offset delay filter live there. An audio filter only affects AudioSources
+            // of the SAME GameObject - this way only the music is delayed/
+            // filtered, the SFX children (their own objects) sound immediately unchanged.
             var musicGo = new GameObject("Music");
             musicGo.transform.SetParent(transform, false);
             _music = musicGo.AddComponent<AudioSource>();
@@ -85,24 +91,24 @@ namespace BeatSaber
             _music.loop = false;
             _music.spatialBlend = 0f;
 
-            // Audio-Offset: samplegenaue Verzögerung nur der Musik (beide Richtungen).
+            // Audio offset: sample-accurate delay of only the music (both directions).
             _delay = musicGo.AddComponent<AudioDelayFilter>();
             _delay.SetOffset(AudioOffsetSeconds);
 
-            _sfx = MakeSfxSource("SfxUi");        // UI-Klick: ungefiltert
-            _hit = MakeSfxSource("SfxHit");       // Notentreffer: dumpf
-            _toggle = MakeSfxSource("SfxToggle"); // Schalter-Klick: dumpf + schnell
+            _sfx = MakeSfxSource("SfxUi");        // UI click: unfiltered
+            _hit = MakeSfxSource("SfxHit");       // note hit: muffled
+            _toggle = MakeSfxSource("SfxToggle"); // toggle click: muffled + fast
 
             AddLowpass(_hit, GameConfig.HitSfxLowpassHz, GameConfig.HitSfxLowpassQ);
             AddLowpass(_toggle, GameConfig.SaberToggleLowpassHz, GameConfig.SaberToggleLowpassQ);
 
-            // (3) Musik-Tiefpass (auf dem [Music]-Objekt): Kopf in Wand = dumpf.
+            // (3) Music low-pass (on the [Music] object): head in wall = muffled.
             _wallMuffle = musicGo.AddComponent<AudioLowPassFilter>();
             _wallMuffle.cutoffFrequency = GameConfig.WallMuffleCutoffHz;
             _wallMuffle.enabled = false;
 
-            // (4) Wand-Brutzeln: räumliches, leises Dauer-Geräusch am Kontaktpunkt (der
-            // Slice-Clip läuft als Schleife mit Hochpass = „elektrisches" Knistern).
+            // (4) Wall sizzle: spatial, quiet continuous noise at the contact point (the
+            // slice clip loops with a high-pass = "electric" crackling).
             _sizzle = MakeSfxSource("SfxSizzle");
             _sizzle.spatialBlend = 1f;
             _sizzle.loop = true;
@@ -113,15 +119,15 @@ namespace BeatSaber
             sizzleHp.cutoffFrequency = 1200f;
         }
 
-        // ---------- (3) Kopf↔Wand-Tiefpass, (4) Brutzel, (8) Stereo-Fokus ----------
+        // ---------- (3) head<->wall low-pass, (4) sizzle, (8) stereo focus ----------
 
-        /// <summary>(3) Musik sofort dumpf schalten, solange der Kopf in einer Wand steckt.</summary>
+        /// <summary>(3) Immediately switch the music to muffled while the head is stuck in a wall.</summary>
         public void SetWallMuffle(bool on)
         {
             if (_wallMuffle != null) _wallMuffle.enabled = on;
         }
 
-        /// <summary>(4) Wand-Brutzeln an/aus; Quelle sitzt am Kontaktpunkt (räumlich).</summary>
+        /// <summary>(4) Wall sizzle on/off; the source sits at the contact point (spatial).</summary>
         public void SetWallSizzle(bool on, Vector3 worldPos)
         {
             if (_sizzle == null) return;
@@ -140,9 +146,9 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Effekt-Quelle auf einem eigenen Kind-Objekt, nicht räumlich, Quell-Lautstärke 1
-        /// (die Effekt-Lautstärken stehen einzeln in GameConfig — ArcViewer spielt
-        /// Hitsounds ebenfalls NICHT räumlich, Volume dort 0,5).
+        /// Effect source on its own child object, non-spatial, source volume 1
+        /// (the effect volumes are set individually in GameConfig - ArcViewer also plays
+        /// hit sounds NOT spatially, volume there 0.5).
         /// </summary>
         private AudioSource MakeSfxSource(string childName)
         {
@@ -155,9 +161,9 @@ namespace BeatSaber
             return src;
         }
 
-        /// <summary>Tiefpass auf eine Effekt-Quelle hängen (dumpfer Klang). Die
-        /// Grenzfrequenz wirkt direkt — `cutoffFrequency` genügt (ein `customCutoff`-
-        /// Schalter existiert in dieser Unity-API nicht).</summary>
+        /// <summary>Attach a low-pass to an effect source (muffled sound). The
+        /// cutoff frequency takes effect directly - `cutoffFrequency` is enough (a `customCutoff`
+        /// switch does not exist in this Unity API).</summary>
         private static void AddLowpass(AudioSource src, float cutoffHz, float q)
         {
             var filter = src.gameObject.AddComponent<AudioLowPassFilter>();
@@ -166,7 +172,7 @@ namespace BeatSaber
             filter.enabled = true;
         }
 
-        /// <summary>Lädt und startet ein Lied (Audio-Ebene mit ihrem Offset).</summary>
+        /// <summary>Loads and starts a song (audio layer with its offset).</summary>
         public IEnumerator PlaySong(SongMeta meta, Action onLoaded)
         {
             _music.Stop();
@@ -192,7 +198,7 @@ namespace BeatSaber
                 }
                 else
                 {
-                    Debug.LogError("[BeatSaber] Demo-Audio fehlt!");
+                    Debug.LogError("[QuestSaber] Demo audio missing!");
                 }
             }
             else if (!string.IsNullOrEmpty(meta.AudioPath))
@@ -210,7 +216,7 @@ namespace BeatSaber
                     }
                     else
                     {
-                        Debug.LogError($"[BeatSaber] Audio laden fehlgeschlagen: {uwr.error} ({meta.AudioPath})");
+                        Debug.LogError($"[QuestSaber] Failed to load audio: {uwr.error} ({meta.AudioPath})");
                     }
                 }
             }
@@ -218,17 +224,20 @@ namespace BeatSaber
             onLoaded?.Invoke();
         }
 
-        /// <summary>Startet die Musik ab Position 0 (kein Seek/Offset mehr).</summary>
+        /// <summary>Starts the music from position 0 (no seek/offset anymore).</summary>
         private void BeginMusic()
         {
+            // New song: re-anchor the smooth clock to the fresh audio position.
+            _clockReady = false;
+            _clockFrame = -1;
             ApplyPlaybackState();
         }
 
         /// <summary>
-        /// Wendet die kombinierte Pause (Menü UND Run-and-Play) an und setzt die
-        /// Wiedergaberate. Zentraler Punkt, damit sich die Ebenen nicht überschreiben:
-        /// `PauseSong`/`ResumeSong` (Menü) und `SetRunPlayPaused`/`SetRunPlayRate`
-        /// (Lauf-Kopplung) ändern nur ihren eigenen Zustand und rufen DIESE Methode.
+        /// Applies the combined pause (menu AND run-and-play) and sets the
+        /// playback rate. Central point so that the layers do not override each other:
+        /// `PauseSong`/`ResumeSong` (menu) and `SetRunPlayPaused`/`SetRunPlayRate`
+        /// (run coupling) only change their own state and call THIS method.
         /// </summary>
         private void ApplyPlaybackState()
         {
@@ -242,8 +251,8 @@ namespace BeatSaber
             _music.Play();
         }
 
-        /// <summary>Run-and-Play: Stillstand/Rückwärts pausiert den Song (Score-Uhr friert
-        /// ein → Noten/Timeline stehen). Unabhängig von der Menü-Pause.</summary>
+        /// <summary>Run-and-Play: standstill/backward pauses the song (score clock freezes
+        /// -> notes/timeline stand still). Independent of the menu pause.</summary>
         public void SetRunPlayPaused(bool paused)
         {
             if (_runPaused == paused) return;
@@ -251,8 +260,8 @@ namespace BeatSaber
             ApplyPlaybackState();
         }
 
-        /// <summary>Run-and-Play: setzt die an die Laufgeschwindigkeit gekoppelte
-        /// Wiedergaberate (AudioSource.pitch). Wird auf die GameConfig-Grenzen geklemmt.</summary>
+        /// <summary>Run-and-Play: sets the playback rate coupled to the running speed
+        /// (AudioSource.pitch). Is clamped to the GameConfig limits.</summary>
         public void SetRunPlayRate(float rate)
         {
             rate = Mathf.Clamp(rate, GameConfig.RunPlayMinRate, GameConfig.RunPlayMaxRate);
@@ -261,8 +270,8 @@ namespace BeatSaber
             if (_music != null) _music.pitch = rate;
         }
 
-        /// <summary>Beendet die Lauf-Kopplung: Rate zurück auf 1, Lauf-Pause aufheben
-        /// (die Menü-Pause bleibt unberührt und greift weiter über ApplyPlaybackState).</summary>
+        /// <summary>Ends the run coupling: rate back to 1, clears the run pause
+        /// (the menu pause remains untouched and still applies via ApplyPlaybackState).</summary>
         public void ClearRunPlay()
         {
             _runPaused = false;
@@ -277,6 +286,7 @@ namespace BeatSaber
             _runPaused = false;
             _runRate = 1f;
             _music.pitch = 1f;
+            _clockReady = false;
             ResetEndlessClock();
         }
 
@@ -293,9 +303,9 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Baut eine gültige file://-URL aus einem lokalen Pfad. Pfadbestandteile werden
-        /// URL-maskiert (Leerzeichen, &amp; ...), sonst schlägt das Laden auf Android bei
-        /// Ordnernamen wie "Runaway (U &amp; I) - Tpenny68" oder "Dance Monkey.egg" fehl.
+        /// Builds a valid file:// URL from a local path. Path components are
+        /// URL-escaped (spaces, &amp; ...), otherwise loading fails on Android for
+        /// folder names like "Runaway (U &amp; I) - Tpenny68" or "Dance Monkey.egg".
         /// </summary>
         private static string ToFileUri(string path)
         {
@@ -310,18 +320,62 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Audio-Position der Datei in Sekunden. Läuft die Wiedergabe NATÜRLICH aus, läuft
-        /// die Uhr ab da weiter (Nachlauf): <c>_music.time</c> bliebe sonst bei
-        /// <c>clip.length</c> stehen — die um den Offset verkürzte Spieluhr käme nie ans
-        /// Ende, und ab ca. 0,4 s Delay würde der Song nicht mehr wechseln. Bei einer Pause
-        /// (Menü) endet die Datei nicht, daher friert die Uhr dort ganz normal ein.
+        /// Smooths the song clock. <c>AudioSource.time</c> is updated by the AUDIO
+        /// thread and jumps in buffer-sized steps (~20-40 ms on Quest). Driving the note
+        /// positions straight from it made the notes advance in visible steps even at a
+        /// steady 120 fps - "120 fps / 120 Hz" in the menu, yet the notes stuttered. The
+        /// clock is therefore integrated per FRAME and only GENTLY re-synced to the real
+        /// audio position, so the motion is smooth AND stays locked to the music.
+        /// Runs at most once per frame, before any reader (see <see cref="AudioTime"/>).
+        /// </summary>
+        private void AdvanceSmoothClock()
+        {
+            if (_music == null) return;
+            int frame = Time.frameCount;
+            if (frame == _clockFrame) return;   // at most once per frame
+            _clockFrame = frame;
+
+            if (_music.clip == null) { _smoothAudioTime = 0f; _clockReady = false; return; }
+
+            bool rolling = !_paused && !_runPaused && _music.isPlaying;
+            if (!_clockReady || !rolling)
+            {
+                _smoothAudioTime = _music.time;   // (re)anchor while stopped/paused/at start
+                _clockReady = true;
+                return;
+            }
+
+            float dt = Time.unscaledDeltaTime;
+            if (dt <= 0f || dt > 0.25f) dt = 0.008f;   // guard against a stalled main loop
+
+            // Advance at the real playback rate (Run-and-Play changes it).
+            _smoothAudioTime += dt * _runRate;
+
+            // Gentle drift correction toward the true audio position - spreads the
+            // buffer-sized step over several frames instead of showing it as a jump.
+            float err = _music.time - _smoothAudioTime;
+            if (Mathf.Abs(err) > 0.25f)
+                _smoothAudioTime = _music.time;               // seek / real desync: snap
+            else
+                _smoothAudioTime += err * Mathf.Clamp01(dt * 3f); // ~0.3 s time constant
+        }
+
+        /// <summary>
+        /// Audio position of the file in seconds. If playback runs out NATURALLY, the clock
+        /// keeps running from there (overrun): otherwise <c>_music.time</c> would stay at
+        /// <c>clip.length</c> - the play clock shortened by the offset would never reach the
+        /// end, and from about 0.4 s delay the song would no longer change. During a pause
+        /// (menu) the file does not end, so the clock freezes there as usual.
+        /// The position is read from the SMOOTH clock (see AdvanceSmoothClock) so the
+        /// notes move fluidly instead of in audio-buffer steps.
         /// </summary>
         public float AudioTime
         {
             get
             {
                 if (_music == null || _music.clip == null) return 0f;
-                float t = _music.time;
+                AdvanceSmoothClock();
+                float t = _smoothAudioTime;
                 if (!AudioFinished) { _clockPastEnd = false; return t; }
                 if (!_clockPastEnd)
                 {
@@ -333,9 +387,9 @@ namespace BeatSaber
             }
         }
 
-        /// <summary>True, wenn die Datei physisch fertig gespielt ist (Ende-Schalter).
-        /// Bei Menü- ODER Lauf-Pause NIE „fertig": sonst würde die Nachlauf-Uhr
-        /// (unscaledTime) weiterlaufen und die Score-Uhr im Stillstand weiterzählen.</summary>
+        /// <summary>True when the file has physically finished playing (end switch).
+        /// During menu OR run pause NEVER "finished": otherwise the overrun clock
+        /// (unscaledTime) would keep running and the score clock would keep counting during standstill.</summary>
         public bool AudioFinished => _music != null && _music.clip != null
             && !_paused && !_runPaused
             && !_music.isPlaying
@@ -354,10 +408,10 @@ namespace BeatSaber
 
         public float ClipDuration => _music.clip != null ? _music.clip.length : 0f;
 
-        // SFX-Clips einmal laden und im Speicher halten (Performance): Resources.Load je
-        // Aufruf wäre bei JEDEM Schnitt und jedem UI-Klick ein Dictionary-Lookup + erneutes
-        // Clip-Handling im Hot Path. Die Clips sind klein und bleiben ohnehin unverändert —
-        // einmal laden genügt (siehe PROJECT_NOTES.md §10).
+        // Load SFX clips once and keep them in memory (performance): Resources.Load per
+        // call would be a dictionary lookup + renewed clip handling in the hot path for
+        // EVERY slice and every UI click. The clips are small and stay unchanged anyway -
+        // loading once is enough (see PROJECT_NOTES.md section 10).
         private static AudioClip _sliceSfx, _uiSfx;
         private static bool _sfxCached;
 
@@ -370,11 +424,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Schwert ↔ Note: der Slice-Sound, TIEFPASS-gefiltert (dumpf), tiefer im Ton und
-        /// LEISE — das „direkte dumpfe Geräusch" beim Treffer. Tonhöhe, Grenzfrequenz und
-        /// Lautstärke stehen in `GameConfig` (`HitSfxPitch`/`HitSfxLowpassHz`/`HitSfxVolume`).
-        /// `HitSfxVolume` = 0 schaltet den Ton bewusst stumm, ohne dass der Aufruf im
-        /// Trefferpfad verschwindet (kein Code-Rauschen, kein `PlayOneShot` auf stumm).
+        /// Saber <-> note: the slice sound, LOW-PASS filtered (muffled), deeper in tone and
+        /// QUIET - the "direct muffled noise" on a hit. Pitch, cutoff frequency and
+        /// volume are in `GameConfig` (`HitSfxPitch`/`HitSfxLowpassHz`/`HitSfxVolume`).
+        /// `HitSfxVolume` = 0 deliberately mutes the sound, without the call disappearing
+        /// from the hit path (no code noise, no `PlayOneShot` on mute).
         /// </summary>
         public void PlayHitSfx()
         {
@@ -390,12 +444,12 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Easter-Egg-Schalter (Schwert aus- UND einfahren): derselbe Slice-Sound, aber
-        /// vorne abgeschnitten, beschleunigt und dumpfer gefiltert — dadurch wirkt er direkt
-        /// wie ein Schalter-Klick statt wie ein Schlag. Nur `Play()` kann einen Startversatz
-        /// setzen (`timeSamples`); `Slice.ogg` ist als „Decompress On Load" im Speicher
-        /// (`loadType: 0` in der .meta), deshalb ist der Sample-Versatz zuverlässig — bei
-        /// Streaming-Clips ginge er nicht. Alles per `GameConfig` tunebar.
+        /// Easter egg toggle (saber retract AND extend): the same slice sound, but
+        /// trimmed at the front, sped up and filtered more muffled - this makes it sound directly
+        /// like a toggle click instead of a hit. Only `Play()` can set a start offset
+        /// (`timeSamples`); `Slice.ogg` is in memory as "Decompress On Load"
+        /// (`loadType: 0` in the .meta), so the sample offset is reliable - with
+        /// streaming clips it would not work. Everything tunable via `GameConfig`.
         /// </summary>
         public void PlaySaberToggleSfx()
         {

@@ -1,13 +1,13 @@
 // ==============================================================================
-//  RingHandler — Rotiert einen Ring-Lichtkörper (Port, GUID-treu).
+//  RingHandler - rotates a ring light body (port, GUID-faithful).
 // ==============================================================================
-//  Dateiname/-GUID bleiben identisch zu ArcViewer (RingHandler.cs.meta), damit die
-//  übernommenen Ring-Prefabs ihre Skript-Referenz behalten. `bigRing`/`id` sind
-//  1:1 die serialisierten Namen und werden je Ring-Instanz im Prefab/der Szene gesetzt.
+//  File name/GUID remain identical to ArcViewer (RingHandler.cs.meta), so that the
+//  adopted ring prefabs keep their script reference. `bigRing`/`id` are
+//  1:1 the serialized names and are set per ring instance in the prefab/scene.
 // ==============================================================================
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class RingHandler : MonoBehaviour
     {
@@ -42,8 +42,14 @@ namespace BeatSaber.Environment
 
         private void SetRotation(float angle)
         {
-            Vector3 eulerAngles = transform.localEulerAngles;
-            eulerAngles.z = angle % 360;
+            angle %= 360f;
+            // Change-guard: the events fire up to 4x per frame in the animated mode, even
+            // when nothing changed for THIS ring - rewriting localEulerAngles every time
+            // marks the whole ring hierarchy dirty (matrix recompute for hundreds of rings)
+            // with no visual difference.
+            var eulerAngles = transform.localEulerAngles;
+            if (Mathf.Abs(Mathf.DeltaAngle(eulerAngles.z, angle)) < 0.001f) return;
+            eulerAngles.z = angle;
             transform.localEulerAngles = eulerAngles;
         }
 

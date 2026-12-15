@@ -1,37 +1,38 @@
-// GameManager: Treffer-Erkennung, Arc-Interaktion, Ketten.
+// GameManager: hit detection, arc interaction, chains.
 using System.Collections;
 using UnityEngine;
 using UnityEngine.XR;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     public sealed partial class GameManager
     {
 
         /// <summary>
-        /// Prüft pro Frame alle aktiven Noten gegen das ZUSTÄNDIGE Schwert
-        /// (Farb-Layer-Trennung nach OpenSaberPlus: Rot→links, Blau→rechts,
-        /// Bomben→beide) auf AABB-Überlappung. Allokationsfrei. Läuft im
-        /// LATEUPDATE nach <see cref="ApplyRoomAnchor"/>.
+        /// Checks all active notes per frame against the RESPONSIBLE saber
+        /// (color layer separation per OpenSaberPlus: red->left, blue->right,
+        /// bombs->both) with the blade segment/box slab test (see
+        /// <see cref="TryGeometricHit"/>, NOT an AABB-vs-AABB test). Allocation-free.
+        /// Runs in LATEUPDATE after <see cref="ApplyRoomAnchor"/>.
         /// </summary>
         private void GeometricHitUpdate()
         {
-            // WICHTIG: Auch nur mit aktiven Chain-Gliedern (ohne Noten) prüfen — sonst
-            // würden Ketten nach dem Treffer der Kopfnote nicht mehr gewertet.
+            // IMPORTANT: also check with only active chain links (without notes) - otherwise
+            // chains would no longer be counted after the head note is hit.
             if (_activeNotes.Count == 0 && _activeChains.Count == 0) return;
 
             for (int i = _activeNotes.Count - 1; i >= 0; i--)
             {
                 var note = _activeNotes[i];
-                if (note == null || note.IsConsumed) continue; // Ausdünnen macht PruneActiveNotes
+                if (note == null || note.IsConsumed) continue; // thinning is done by PruneActiveNotes
 
-                // FARB-LAYER-TRENNUNG (OpenSaberPlus `LightSaber.gd`: Maske pro
-                // Schwertfarbe + Bomben): das LINKE Schwert kann NOTEN nur treffen,
-                // wenn sie ROT sind, das RECHTE nur bei BLAU; Bomben = beide.
-                // Kein Schwert kann der anderen Farbe die Note „stehlen", egal wie
-                // nahe zwei verschieden-farbige Noten nebeneinander liegen. Ein Bad-Cut
-                // durch falsche Hand ist konstruktionsbedingt ausgeschlossen; die
-                // Farb-/Richtungsprüfung in NoteView.TrySlice bleibt als Sicherheitsnetz.
+                // COLOR LAYER SEPARATION (OpenSaberPlus `LightSaber.gd`: mask per
+                // saber color + bombs): the LEFT saber can only hit NOTES
+                // if they are RED, the RIGHT one only on BLUE; bombs = both.
+                // No saber can "steal" the note from the other color, no matter how
+                // close two differently colored notes lie next to each other. A bad cut
+                // through the wrong hand is excluded by design; the
+                // color/direction check in NoteView.TrySlice remains as a safety net.
                 if (note.Kind == NoteKind.Bomb)
                 {
                     if (TryGeometricHit(_saberL, note)) continue;
@@ -44,16 +45,16 @@ namespace BeatSaber
                 }
             }
 
-            // Chain-Glieder werden mit demselben Klingen-Segment-Test geprüft.
+            // Chain links are checked with the same blade segment test.
             UpdateChainHits();
         }
 
         /// <summary>
-        /// Arc-Interaktion (1:1 Idee aus dem Original `SliderInteractionManager`): Für jeden
-        /// aktiven Bogen wird geprüft, wie nah die farblich zuständige Saber-Klinge (rot→links,
-        /// blau→rechts) an der Bogen-Kurve ist. Ergebnis steuert Bogen-Helligkeit, Haptik und
-        /// Spitzen-Partikel. Nur Feedback — Punkte geben weiterhin die Kopf-/Endnoten.
-        /// Allokationsfrei.
+        /// Arc interaction (1:1 idea from the original `SliderInteractionManager`): For each
+        /// active arc it is checked how close the color-responsible saber blade (red->left,
+        /// blue->right) is to the arc curve. The result controls arc brightness and
+        /// haptics. Feedback only - the head/tail notes still give the score.
+        /// Allocation-free.
         /// </summary>
         private void UpdateArcInteraction()
         {
@@ -64,6 +65,13 @@ namespace BeatSaber
             {
                 var arc = _activeArcs[i];
                 if (arc == null || !arc.gameObject.activeSelf) continue;
+
+                // Saber attraction FIRST: if the arc hangs on the saber (head note sliced),
+                // recompute the curve from the current saber pose - this way (a) the
+                // attraction already runs in the same frame as the slice and (b) the interaction
+                // measurement below runs on the current arc. If the saber is not usable,
+                // `UpdateAttachedCurve` releases the attraction itself.
+                if (arc.IsAttached) arc.UpdateAttachedCurve();
 
                 SaberView saber = arc.ColorType == 0 ? _saberL : _saberR;
                 if (saber == null || saber.Retracted || saber.Tip == null || saber.BaseTrans == null)
@@ -82,7 +90,25 @@ namespace BeatSaber
             ArcInteractionFeedback(SaberSide.Right, pRight);
         }
 
-        /// <summary>Haptik + Spitzen-Partikel, solange die Klinge im Bogen ist (gedrosselt).</summary>
+        /// <summary>
+        /// Saber attraction (original `SliderController.SetSaberAttraction`): the head note
+        /// of an arc was validly sliced - from now on the saber is the new START
+        /// of the arc. Finds the running arc instance for the model and attaches it to the saber.
+        /// </summary>
+        private void AttachArcToSaber(ArcModel headModel, SaberView saber)
+        {
+            if (headModel == null || saber == null) return;
+            for (int i = 0; i < _activeArcs.Count; i++)
+            {
+                var arc = _activeArcs[i];
+                if (arc == null || !arc.gameObject.activeSelf) continue;
+                if (!ReferenceEquals(arc.Model, headModel)) continue;
+                arc.AttachToSaber(saber);
+                return;
+            }
+        }
+
+        /// <summary>Throttled haptics while the blade is in the arc.</summary>
         private void ArcInteractionFeedback(SaberSide side, float param)
         {
             int idx = (int)side;
@@ -90,7 +116,6 @@ namespace BeatSaber
             if (param <= 0.001f || saber == null)
             {
                 _arcHapticNext[idx] = 0f;
-                _arcParticleNext[idx] = 0f;
                 return;
             }
 
@@ -104,14 +129,15 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Prüft alle offenen Glieder aller aktiven Ketten gegen das farblich zuständige
-        /// Schwert (AABB-Überlappung wie bei Noten). Ein Treffer gibt fest
-        /// <see cref="GameConfig.ChainLinkScore"/> × Multiplikator (ArcViewer: ChainLink = 20,
-        /// ohne Winkel-/Mitte-Anteil). Verpasste Glieder brechen die Combo nicht.
+        /// Checks all open links of all active chains against the color-responsible
+        /// saber (segment/box slab test, as with notes). A hit gives a fixed
+        /// <see cref="GameConfig.ChainLinkScore"/> x multiplier (ArcViewer: ChainLink = 20,
+        /// without angle/center share). Missed links do not break the combo.
         /// </summary>
         private void UpdateChainHits()
         {
             if (_activeChains.Count == 0) return;
+            bool awarded = false;
             for (int c = 0; c < _activeChains.Count; c++)
             {
                 var chain = _activeChains[c];
@@ -126,9 +152,9 @@ namespace BeatSaber
                     if (chain.IsLinkHit(i)) continue;
                     Transform lt = chain.LinkAt(i);
                     if (lt == null || !lt.gameObject.activeSelf) continue;
-                    // Trefferbox = Referenz-Chain-Box (Web-Replays `toBigBox` isChain /
-                    // OpenSaberPlus CollisionBig): 0,80 × 0,20 × 1,00, um das Glied zentriert
-                    // — plus Klingenstärke.
+                    // Hitbox = reference chain box (web replays `toBigBox` isChain /
+                    // OpenSaberPlus CollisionBig): 0.80 x 0.20 x 1.00, centered on the link
+                    // - plus blade thickness.
                     Vector3 half = new Vector3(
                         GameConfig.NoteHitboxWidth * 0.5f,
                         GameConfig.NoteHitboxHeightChain * 0.5f,
@@ -136,50 +162,48 @@ namespace BeatSaber
                     half += Vector3.one * GameConfig.HitBoxPadding;
                     Bounds linkBox = BoxWorldBounds(lt, new Bounds(Vector3.zero, half * 2f));
                     if (!SaberBladeHitsBox(own, linkBox)) continue;
-                    // Glied optisch zerschneiden (EzySlice, BeatSaberClone-Optik) + Punkte.
+                    // Visually slice the link (EzySlice, BeatSaberClone look) + score.
                     Vector3 bladeDir = own.GetBladeDirection();
                     Vector3 planeNormal = Vector3.Cross(bladeDir, own.TipVelocity);
                     if (planeNormal.sqrMagnitude < 0.0001f) planeNormal = Vector3.up;
                     else planeNormal.Normalize();
                     chain.SliceLink(i, linkBox.center, planeNormal, own.CrossSectionMaterial, _roomScale);
                     AwardChainLink(lt.position);
+                    awarded = true;
                 }
+            }
+            // HUD + best-score handling ONCE per frame instead of once per link. A single
+            // chain can score 20+ links in one frame; each of those used to rebuild the HUD
+            // text and scan the score table.
+            if (awarded)
+            {
+                UpdateHud();
+                TrySaveBestImmediately();
             }
         }
 
-        /// <summary>Vergibt die festen Chain-Glied-Punkte (20 × Multiplikator) und zählt sie
-        /// wie eine Note zur Combo/zum Multiplikator-Fortschritt.</summary>
+        /// <summary>Awards the fixed chain link score (20 x multiplier) and counts it
+        /// like a note toward the combo/multiplier progress. HUD/save are batched by the
+        /// caller (<see cref="UpdateChainHits"/>) - once per frame, not per link.</summary>
         private void AwardChainLink(Vector3 worldPosition)
         {
             int baseScore = Mathf.RoundToInt(GameConfig.ChainLinkScore);
-            _combo++;
-            if (_multTier < GameConfig.ComboMultipliers.Length - 1)
-            {
-                _comboProgress++;
-                if (_comboProgress >= GameConfig.HitsNeededForComboIncrease[_multTier])
-                {
-                    _multTier++;
-                    _comboProgress = 0;
-                }
-            }
-            int multiplier = GameConfig.ComboMultipliers[_multTier];
+            int multiplier = AdvanceCombo();
             _score += (long)baseScore * multiplier;
-            UpdateHud();
-            TrySaveBestImmediately();
             ShowSliceScore(worldPosition, baseScore);
         }
 
         /// <summary>
-        /// Prüft die KLINGE des laufenden Frames — Segment Basis→Spitze, inklusive
-        /// VORFRAME-Sweep (interpolierte Zwischen-Posen; nur bei frischer Historie, damit
-        /// Pause/Menü keine Sprünge erzeugt) — gegen eine Box. Die Klinge wird NICHT
-        /// verdickt/verlängert; allein die Box-Größe bestimmt die Treffer-Toleranz.
+        /// Checks the BLADE of the current frame - segment base->tip, including
+        /// PREVIOUS-FRAME sweep (interpolated intermediate poses; only with fresh history, so that
+        /// pause/menu do not create jumps) - against a box. The blade is NOT
+        /// thickened/lengthened; the box size alone determines the hit tolerance.
         /// </summary>
         private static bool SaberBladeHitsBox(SaberView saber, Bounds box) =>
             SaberBladeHitsBox(saber, box, out _, out _);
 
-        /// <summary>Wie <see cref="SaberBladeHitsBox(SaberView, Bounds)"/>, liefert aber
-        /// zusätzlich das TREFFER-Segment (für den Schnittpunkt der Optik).</summary>
+        /// <summary>Like <see cref="SaberBladeHitsBox(SaberView, Bounds)"/>, but additionally
+        /// delivers the HIT segment (for the visual intersection point).</summary>
         private static bool SaberBladeHitsBox(SaberView saber, Bounds box,
             out Vector3 segA, out Vector3 segB)
         {
@@ -216,19 +240,19 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Eine Note gegen die KLINGE: das Klingen-SEGMENT (Basis→Spitze) des laufenden
-        /// Frames wird — siehe <see cref="SaberBladeHitsBox"/> — von der VORFRAME-Pose
-        /// interpoliert (Sweep) und gegen die (orientierte) Noten-Box getestet
-        /// (<see cref="SegmentIntersectsBounds"/>: Segment/Box-Slab-Test).
+        /// A note against the BLADE: the blade SEGMENT (base->tip) of the current
+        /// frame is - see <see cref="SaberBladeHitsBox"/> - interpolated from the PREVIOUS-FRAME pose
+        /// (sweep) and tested against the (oriented) note box
+        /// (<see cref="SegmentIntersectsBounds"/>: segment/box slab test).
         ///
-        /// Warum NICHT AABB-gegen-AABB (SuperSaber `checkCollisions`): die Achsen-Box eines
-        /// schnellen Schwungs umfasst die GANZE Bogenfläche. Sie „trifft" dadurch Noten, die
-        /// die Klinge nie berührt — Treffer registrieren sich dann weit vor der Zone und mit
-        /// falscher Blickrichtung, und eine falsch angeschnittene Note kann später trotzdem
-        /// sauber zählen. Der Segment-Test trifft nur, was die Klinge WIRKLICH schneidet
-        /// (präzise wie Beat Saber/Web-Replays), ohne Tunneling: der Sweep deckt die
-        /// Bogenbahn zwischen zwei Frames ab. <see cref="GameConfig.HitGateForward"/> bleibt
-        /// als billiger Vorabschnitt für viel zu weit entfernte Noten.
+        /// Why NOT AABB-against-AABB (SuperSaber `checkCollisions`): the axis box of a
+        /// fast swing covers the WHOLE arc surface. It therefore "hits" notes that the
+        /// blade never touches - hits then register far before the zone and with the
+        /// wrong view direction, and a wrongly cut note can still
+        /// count cleanly later. The segment test only hits what the blade REALLY slices
+        /// (precise like Beat Saber/web replays), without tunneling: the sweep covers the
+        /// arc path between two frames. <see cref="GameConfig.HitGateForward"/> remains
+        /// as a cheap pre-cut for far too distant notes.
         /// </summary>
         private bool TryGeometricHit(SaberView saber, NoteView note)
         {
@@ -240,14 +264,14 @@ namespace BeatSaber
             Bounds noteBox = NoteWorldBounds(note);
             if (!SaberBladeHitsBox(saber, noteBox, out Vector3 winA, out Vector3 winQ)) return false;
 
-            // Schnittpunkt für Optik/Mitte: der Punkt der Klinge, der der Notenmitte am
-            // nächsten liegt (die Klinge liegt in der Schnittebene -> exakt auf dem Schnitt).
+            // Intersection point for visuals/center: the point of the blade that is closest
+            // to the note center (the blade lies in the slice plane -> exactly on the slice).
             Vector3 point = ClosestPointOnSegment(winA, winQ, note.transform.position);
 
             Vector3 bladeDir = saber.GetBladeDirection();
-            // Schneide-Geschwindigkeit: geglättete Spitze (Clone `ObjectSlicer.Velocity`-
-            // Prinzip, 5-Frame-Mittel — hier an der SPITZE, bei Handgelenksschwüngen ist
-            // die Wurzel zu bewegungsarm). Ohne Schwung: zero -> TrySlice: Berührung.
+            // Cut speed: smoothed tip (clone `ObjectSlicer.Velocity`
+            // principle, 5-frame average - here at the TIP, since with wrist swings
+            // the root moves too little). Without a swing: zero -> TrySlice: touch.
             Vector3 velocity = saber.TipVelocity;
             Vector3 planeNormal = Vector3.Cross(bladeDir, velocity);
             if (planeNormal.sqrMagnitude < 0.0001f) planeNormal = Vector3.up;
@@ -258,32 +282,32 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// WORLD-AABB der Trefferbox einer Note = Referenz-Kollisionsbox (Web-Replays `toBigBox`
-        /// / OpenSaberPlus CollisionBig): 0,80 × 0,50 × 1,00, Dot-Noten 0,80 hoch — um die
-        /// Notenmitte ZENTRIERT (kein Vorversatz; die Score-Zone liegt exakt auf der Note).
-        /// Bewusst GRÖSSER als das sichtbare 0,5er-Mesh: das gibt dieselbe Treffer-Toleranz wie
-        /// Beat Saber / die v1.0-Referenz. Die Rotation steckt in <see cref="BoxWorldBounds"/>
-        /// (45°-Noten bekommen so ihre größere AABB).
+        /// WORLD AABB of a note's hitbox = reference collision box (web replays `toBigBox`
+        /// / OpenSaberPlus CollisionBig): 0.80 x 0.50 x 1.00, dot notes 0.80 high - CENTERED
+        /// on the note center (no forward offset; the score zone lies exactly on the note).
+        /// Deliberately LARGER than the visible 0.5 mesh: this gives the same hit tolerance as
+        /// Beat Saber / the reference. The rotation is in <see cref="BoxWorldBounds"/>
+        /// (45-degree notes thus get their larger AABB).
         /// </summary>
         private static Bounds NoteWorldBounds(NoteView note)
         {
             float h = note.CutDirection >= 8 ? GameConfig.NoteHitboxHeightDot : GameConfig.NoteHitboxHeight;
             Vector3 half = new Vector3(
                 GameConfig.NoteHitboxWidth * 0.5f, h * 0.5f, GameConfig.NoteHitboxDepth * 0.5f);
-            // Klingenstärke als Toleranz (die Klinge wird als Mittellinie getestet).
+            // Blade thickness as tolerance (the blade is tested as a center line).
             half += Vector3.one * GameConfig.HitBoxPadding;
             return BoxWorldBounds(note.transform, new Bounds(Vector3.zero, half * 2f));
         }
 
         /// <summary>
-        /// WORLD-AABB eines lokalen Quaders inklusive Rotation und Raum-Skalierung (OBB→AABB über
-        /// die Matrix-Kolumnen, entspricht `Box3.setFromObject`). Allokationsfrei.
+        /// WORLD AABB of a local box including rotation and room scaling (OBB->AABB via
+        /// the matrix columns, corresponds to `Box3.setFromObject`). Allocation-free.
         /// </summary>
         private static Bounds BoxWorldBounds(Transform t, Bounds local)
         {
             Matrix4x4 m = Matrix4x4.TRS(Vector3.zero, t.rotation, t.lossyScale);
             Vector3 h = local.extents;
-            // Unity 2022 hat kein Vector3.Abs — komponentenweises Betragen.
+            // No Vector3.Abs in UnityEngine - component-wise absolute values.
             Vector3 ax = AbsComponents(m.MultiplyVector(new Vector3(h.x, 0f, 0f)));
             Vector3 ay = AbsComponents(m.MultiplyVector(new Vector3(0f, h.y, 0f)));
             Vector3 az = AbsComponents(m.MultiplyVector(new Vector3(0f, 0f, h.z)));
@@ -295,10 +319,10 @@ namespace BeatSaber
             new Vector3(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
 
         /// <summary>
-        /// Schneidet das Segment <paramref name="p0"/>→<paramref name="p1"/> die
-        /// achsenparallele Box? Klassischer Slab-Test (Ericson, Real-Time Collision
-        /// Detection) mit t ∈ [0,1]. Startet das Segment innerhalb der Box, gilt es als
-        /// Treffer. Allokationsfrei.
+        /// Does the segment <paramref name="p0"/>-><paramref name="p1"/> intersect the
+        /// axis-aligned box? Classic slab test (Ericson, Real-Time Collision
+        /// Detection) with t in [0,1]. If the segment starts inside the box, it counts as a
+        /// hit. Allocation-free.
         /// </summary>
         private static bool SegmentIntersectsBounds(Vector3 p0, Vector3 p1, Bounds box)
         {
@@ -313,7 +337,7 @@ namespace BeatSaber
                 float ext = h[axis];
                 if (Mathf.Abs(dir) < 1e-9f)
                 {
-                    // Parallel zur Slab-Ebene: nur treffend, wenn der Ursprung drinliegt.
+                    // Parallel to the slab plane: only a hit if the origin lies inside.
                     if (origin < -ext || origin > ext) return false;
                     continue;
                 }
@@ -328,8 +352,8 @@ namespace BeatSaber
             return true;
         }
 
-        /// <summary>Punkt auf dem Segment <paramref name="a"/>→<paramref name="b"/>, der
-        /// <paramref name="p"/> am nächsten liegt (Klinge beim Schnitt). Allokationsfrei.</summary>
+        /// <summary>Point on the segment <paramref name="a"/>-><paramref name="b"/> that is
+        /// closest to <paramref name="p"/> (blade at the slice). Allocation-free.</summary>
         private static Vector3 ClosestPointOnSegment(Vector3 a, Vector3 b, Vector3 p)
         {
             Vector3 ab = b - a;
@@ -339,45 +363,32 @@ namespace BeatSaber
             return a + ab * t;
         }
 
+        /// <summary>
+        /// Single entry point for all haptics. On Quest 3 the impulse is played as a
+        /// percussive amplitude envelope (<see cref="MetaHaptics"/>) when the controller
+        /// offers the required sample rate; otherwise - and on any error - the proven
+        /// Unity XR impulse path is used, so the feedback can never be lost.
+        /// </summary>
         private void Haptics(SaberSide side, float amplitude, float duration)
         {
             float amp = Mathf.Clamp01(amplitude);
             if (amp <= 0f || duration <= 0f) return;
 
-            if (Application.platform == RuntimePlatform.Android && PicoHaptics(side, amp, duration))
-                return;
+            if (MetaHaptics.TryPlayEnvelope(side, amp, duration)) return;
 
             UnityHaptics(side, amp, duration);
         }
 
-        /// <summary>Nativer PICO-Impuls (Amplitude 0..1, Dauer in ms; SDK: 0..65535 ms).
-        /// Der zuverlässigste Weg auf der PICO 4. Auf Nicht-Android würde der native Aufruf
-        /// werfen — deshalb ruft <see cref="Haptics"/> ihn nur bei Android aus; der
-        /// try/catch bleibt als Sicherheitsnetz.</summary>
-        private static bool PicoHaptics(SaberSide side, float amplitude, float duration)
-        {
-            try
-            {
-                var vibrate = side == SaberSide.Left
-                    ? Unity.XR.PXR.PXR_Input.VibrateType.LeftController
-                    : Unity.XR.PXR.PXR_Input.VibrateType.RightController;
-                int ms = Mathf.Clamp(Mathf.RoundToInt(duration * 1000f), 1, 65535);
-                Unity.XR.PXR.PXR_Input.SendHapticImpulse(vibrate, amplitude, ms);
-                return true;
-            }
-            catch { return false; }
-        }
-
-        /// <summary>Unity-XR-Impuls (Editor/Fallback) über den gecachten Controller-Device.
-        /// Bewusst OHNE `supportsImpulse`-Vorprüfung — die PICO meldet die Fähigkeit nicht
-        /// zuverlässig; `SendHapticImpulse` liefert den Erfolg selbst zurück.</summary>
+        /// <summary>Unity XR impulse via the cached controller device (works on
+        /// Meta Quest as in the editor). `SendHapticImpulse` reports success itself,
+        /// hence without a `supportsImpulse` pre-check.</summary>
         private bool UnityHaptics(SaberSide side, float amplitude, float duration)
         {
             try
             {
                 if (!_devices.TryGetValue(side, out var device) || !device.isValid)
                 {
-                    _scratchDevices.Clear(); // wiederverwendete Liste (keine Allokation)
+                    _scratchDevices.Clear(); // reused list (no allocation)
                     InputDevices.GetDevicesAtXRNode(
                         side == SaberSide.Left ? XRNode.LeftHand : XRNode.RightHand, _scratchDevices);
                     if (_scratchDevices.Count > 0)
@@ -393,8 +404,9 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Minen (Bomben): mittelstarker Hauptimpuls, danach eine kurze, schwächere
-        /// Nachvibration (unscaled, damit sie auch bei angehaltener Zeit sicher feuert).
+        /// Mines (bombs): the STRONGEST main impulse (<see cref="GameConfig.HapticMineAmplitude"/>),
+        /// then a short, weaker after-vibration (unscaled, so it fires reliably even with
+        /// time stopped).
         /// </summary>
         private IEnumerator MineHapticsRoutine(SaberSide side)
         {
@@ -404,11 +416,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Kontakt-Haptik: Solange die Klinge ein anderes Objekt berührt (Schwert↔Schwert
-        /// oder Schwert↔Wand), wird eine LEICHTE Vibration gesendet. Pro Hand gedrosselt
-        /// (HapticContactInterval), damit der Hot Path allokationsfrei bleibt und die
-        /// Impulse nicht jeden Frame gesendet werden. Bei Ende des Kontakts wird der
-        /// Timer zurückgesetzt, damit ein neuer Kontakt sofort spürbar ist.
+        /// Contact haptics: as long as the blade touches another object (saber<->saber
+        /// or saber<->wall), a LIGHT vibration is sent. Throttled per hand
+        /// (HapticContactInterval), so the hot path stays allocation-free and the
+        /// impulses are not sent every frame. When contact ends, the
+        /// timer is reset so a new contact is immediately noticeable.
         /// </summary>
         private void UpdateContactHaptics()
         {
@@ -418,9 +430,9 @@ namespace BeatSaber
 
             if (IsBladeReady(_saberL) && IsBladeReady(_saberR))
             {
-                // Absicherung: Solange die Controller noch nicht getrackt sind, säßen beide
-                // Schwerter am Ursprung und würden fälschlich Dauerkontakt melden. Echte
-                // Hände sind immer deutlich weiter auseinander als dieser Mindestabstand.
+                // Safety: as long as the controllers are not yet tracked, both
+                // sabers would sit at the origin and falsely report permanent contact. Real
+                // hands are always clearly farther apart than this minimum distance.
                 float handDist = Vector3.Distance(_saberL.transform.position, _saberR.transform.position);
                 if (handDist > 0.05f)
                 {
@@ -443,8 +455,8 @@ namespace BeatSaber
                 }
             }
 
-            // Schwert ↔ Wand: Klingen-Segment gegen den Wand-Quader. Bewusst manuell —
-            // die Wand trägt keinen Collider (siehe WallView/Invariante 9).
+            // Saber <-> wall: blade segment against the wall box. Deliberately manual -
+            // the wall carries no collider (see WallView/invariant 9).
             bool leftWall = false, rightWall = false;
             Vector3 sizzlePos = Vector3.zero;
             Vector3 leftWallPos = Vector3.zero, rightWallPos = Vector3.zero;
@@ -470,8 +482,8 @@ namespace BeatSaber
             _saberClashing = saberClash;
             Fx.SetClashContact(saberClash, clashPos, _roomScale);
 
-            // (4) Wand-Brutzeln: anhaltend an der Schnittstelle, solange ein Schwert in der
-            // Wand steckt — räumliches, elektrisches Geräusch.
+            // (4) Wall sizzle: persistent at the intersection point as long as a saber is stuck
+            // in the wall - spatial, electric noise.
             if (_audio != null) _audio.SetWallSizzle(leftWall || rightWall, sizzlePos);
         }
 
@@ -488,7 +500,7 @@ namespace BeatSaber
                 var w = _activeWalls[i];
                 if (w != null && w.TryIntersectSegment(a, b, out var p))
                 {
-                    contactPoint = p; // echte Eintrittsstelle der Klinge (Wand-Funken)
+                    contactPoint = p; // real entry point of the blade (wall sparks)
                     return true;
                 }
             }
@@ -505,8 +517,8 @@ namespace BeatSaber
             }
             float now = Time.unscaledTime;
             if (now < _contactHapticNext[i]) return;
-            // (4) Unruhige Reibungs-Haptik: Zufalls-Impulsrate 40..80 Hz + Zufalls-Amplitude
-            // (simuliert das „Brutzeln"/Reiben an der Wand).
+            // (4) Jittery friction haptics: random impulse rate 40..80 Hz + random amplitude
+            // (simulates the "sizzling"/rubbing on the wall).
             float hz = UnityEngine.Random.Range(GameConfig.WallSizzleHapticMinHz, GameConfig.WallSizzleHapticMaxHz);
             _contactHapticNext[i] = now + 1f / Mathf.Max(1f, hz);
             float amp = GameConfig.WallSizzleHapticAmplitude * UnityEngine.Random.Range(0.6f, 1f);
@@ -514,11 +526,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Kürzester Abstand zweier Strecken (Klingen-Mittellinien). Standard-Kleinstabstand
-        /// (Ericson, Real-Time Collision Detection) — allokationsfrei, kein Physik-Overhead.
+        /// Shortest distance between two segments (blade center lines). Standard closest distance
+        /// (Ericson, Real-Time Collision Detection) - allocation-free, no physics overhead.
         /// </summary>
-        /// <summary>Kürzester Abstand zweier Strecken — liefert als <paramref name="contactPoint"/>
-        /// den Mittelpunkt der beiden nächstgelegenen Punkte (Schwert-Clash-Berührungsstelle).</summary>
+        /// <summary>Shortest distance between two segments - delivers as <paramref name="contactPoint"/>
+        /// the midpoint of the two closest points (saber clash contact point).</summary>
         private static float SegmentDistance(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2,
             out Vector3 contactPoint)
         {

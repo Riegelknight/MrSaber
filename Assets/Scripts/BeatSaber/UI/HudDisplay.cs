@@ -1,15 +1,15 @@
 using UnityEngine;
 using UnityEngine.UI;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Boden-Anzeige (rund, fensterlos, Skalierung ~0.0008 laut Spezifikation):
-    /// aktueller Score, Multiplikator x1–x8, Combo und Fortschritt zur NÄCHSTEN
-    /// Multiplikator-Stufe (Treffer innerhalb der Stufe / benötigte Treffer).
-    /// Hängt am Spielwelten-Root (BeatSaberWorld) und ist damit an der AUSRICHTUNG DES
-    /// RAUMS orientiert (feste Position/Rotation), nicht an der Ausrichtung des Spielers:
-    /// Sie folgt dem Kopf nicht mehr und bleibt beim Raum-X/Z-Reset (Taste A) im Raum stehen.
+    /// Floor display (round, windowless, scale ~0.0008 per specification):
+    /// current score, multiplier x1-x8, combo and progress to the NEXT
+    /// multiplier tier (hits within the tier / hits required).
+    /// Attached to the game-world root (BeatSaberWorld) and thus oriented to the ORIENTATION OF THE
+    /// ROOM (fixed position/rotation), not to the orientation of the player:
+    /// It no longer follows the head and stays in place on the room X/Z reset (key A).
     /// </summary>
     public sealed class HudDisplay : MonoBehaviour
     {
@@ -27,7 +27,7 @@ namespace BeatSaber
             var scaler = gameObject.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
 
-            // Canvas-Einheit: Skala ~0.0008 => 1 Canvas-Einheit = 0.0008 m
+            // Canvas unit: scale ~0.0008 => 1 canvas unit = 0.0008 m
             transform.localScale = new Vector3(0.0008f, 0.0008f, 0.0008f);
 
             var panelGo = new GameObject("Panel");

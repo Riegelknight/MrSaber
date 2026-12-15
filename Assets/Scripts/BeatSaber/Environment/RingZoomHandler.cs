@@ -1,14 +1,14 @@
 // ==============================================================================
-//  RingZoomHandler — Verschiebt Ringe im Zoom-Event (Port, GUID-treu).
+//  RingZoomHandler - Moves rings during the zoom event (port, GUID-faithful).
 // ==============================================================================
-//  Dateiname/-GUID bleiben identisch zu ArcViewer (RingZoomHandler.cs.meta), damit
-//  übernommene Prefabs ihre Skript-Referenz behalten. `firstRingPos` ist 1:1 der
-//  serialisierte Name.
+//  The filename/GUID stay identical to ArcViewer (RingZoomHandler.cs.meta) so that
+//  ported prefabs keep their script reference. `firstRingPos` is exactly the
+//  serialized name.
 // ==============================================================================
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class RingZoomHandler : MonoBehaviour
     {
@@ -22,7 +22,13 @@ namespace BeatSaber.Environment
             {
                 Transform ring = rings[i];
                 float ringPosition = firstRingPos + (step * i);
-                ring.localPosition = GetTargetPosition(ring, ringPosition);
+                var pos = GetTargetPosition(ring, ringPosition);
+                // Change-guard: the zoom event fires 1x per frame in the animated mode,
+                // even when the rings already sit at the target - rewriting localPosition
+                // without change marks every ring transform dirty for nothing.
+                Vector3 current = ring.localPosition;
+                if ((current - pos).sqrMagnitude < 1e-8f) continue;
+                ring.localPosition = pos;
             }
         }
 

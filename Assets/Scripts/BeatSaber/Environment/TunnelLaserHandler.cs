@@ -1,13 +1,13 @@
 // ==============================================================================
-//  TunnelLaserController — Tunnellaser (Port, GUID-treu; Klasse wie im Original).
+//  TunnelLaserController - Tunnel laser (port, GUID-faithful; class as in the original).
 // ==============================================================================
-//  Dateiname/-GUID bleiben identisch zu ArcViewer (TunnelLaserHandler.cs.meta),
-//  damit übernommene Prefabs (z. B. Linkin) ihre Skript-Referenz behalten.
-//  Die Klasse heißt — wie im Original — TunnelLaserController.
+//  The filename/GUID stay identical to ArcViewer (TunnelLaserHandler.cs.meta) so
+//  that ported prefabs (e.g. Linkin) keep their script reference.
+//  As in the original, the class is named TunnelLaserController.
 // ==============================================================================
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class TunnelLaserController : RotatingLaserHandler
     {
@@ -34,18 +34,18 @@ namespace BeatSaber.Environment
 
             if (laserSpeedEvent == null)
             {
-                for (int i = 0; i < targets.Count; i++)
-                    SetLaserRotation(targets[i], step * i, defaultRotations[i]);
+                for (int i = 0; i < activeTargets.Count; i++)
+                    SetLaserRotation(activeTargets[i], step * i, defaultRotations[i]);
                 return;
             }
 
-            for (int i = 0; i < targets.Count; i++)
+            for (int i = 0; i < activeTargets.Count; i++)
             {
                 float angle;
                 if (laserModeParity || laserSpeedEvent.RotationSpeed < Mathf.Epsilon)
                     angle = laserSpeedEvent.GetLaserRotationWithStep(EnvironmentClock.CurrentTime, rotateClockwiseDefault, step, i);
                 else angle = laserSpeedEvent.GetLaserRotation(EnvironmentClock.CurrentTime, i);
-                SetLaserRotation(targets[i], angle, defaultRotations[i]);
+                SetLaserRotation(activeTargets[i], angle, defaultRotations[i]);
             }
         }
 

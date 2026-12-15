@@ -1,17 +1,17 @@
 // ==============================================================================
-//  EnvironmentRingManager — Ringspin/-zoom (Port aus ArcViewer RingManager.cs).
+//  EnvironmentRingManager - ring spin/zoom (port from ArcViewer RingManager.cs).
 // ==============================================================================
-//  Übernommen 1:1 aus ArcViewer (Assets/__Scripts/Previewer/MapControl/Lightshow/
-//  RingManager.cs). Steuert die Ring-Rotation (Event-Typ 8) und den Ring-Zoom
-//  (Typ 9) der Default-Umgebung. Zeitquelle = EnvironmentClock, Parameter =
+//  Taken 1:1 from ArcViewer (Assets/__Scripts/Previewer/MapControl/Lightshow/
+//  RingManager.cs). Controls the ring rotation (event type 8) and the ring zoom
+//  (type 9) of the default environment. Time source = EnvironmentClock, parameters =
 //  EnvironmentLightManager.CurrentParameters.
-//  Kontext: Architektur siehe PROJECT_NOTES.md (Projektwurzel).
+//  Context: architecture see PROJECT_NOTES.md (project root).
 // ==============================================================================
 using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public static class EnvironmentRingManager
     {
@@ -206,16 +206,36 @@ namespace BeatSaber.Environment
 
         public bool Parity;
 
-        public bool CustomDirection, CustomRotation, CustomSpeed, CustomProp, CustomStep;
         public bool RotateClockwise;
+
+        // Chroma parameters (customData): when set they win over the environment defaults
+        // (ArcViewer RingRotationEvent.Custom* fields).
+        public bool CustomDirection;
+        public bool CustomRotation;
+        public bool CustomSpeed;
+        public bool CustomProp;
+        public bool CustomStep;
 
         public RingRotationEvent() { }
 
         public RingRotationEvent(LightEvent src)
         {
             Beat = src.Beat;
-            RotateClockwise = UnityEngine.Random.value >= 0.5f;
-            if (Prop == 0f) Prop = 0.0001f;
+
+            if (src.Extras != null)
+            {
+                if (src.Extras._direction != 0)
+                {
+                    RotateClockwise = src.Extras._direction == 1;
+                    CustomDirection = true;
+                }
+                if (!float.IsNaN(src.Extras._rotation)) { Rotation = src.Extras._rotation; CustomRotation = true; }
+                if (!float.IsNaN(src.Extras._speed)) { Speed = src.Extras._speed; CustomSpeed = true; }
+                if (!float.IsNaN(src.Extras._prop)) { Prop = src.Extras._prop; CustomProp = true; }
+                if (!float.IsNaN(src.Extras._step)) { Step = src.Extras._step; CustomStep = true; }
+            }
+
+            if (!CustomDirection) RotateClockwise = UnityEngine.Random.value >= 0.5f;
         }
 
         public RingRotationEvent(RingRotationEvent original)
@@ -229,18 +249,21 @@ namespace BeatSaber.Environment
             StartAngle = original.StartAngle;
             StartStep = original.StartStep;
             Parity = original.Parity;
+            RotateClockwise = original.RotateClockwise;
+
             CustomDirection = original.CustomDirection;
             CustomRotation = original.CustomRotation;
             CustomSpeed = original.CustomSpeed;
             CustomProp = original.CustomProp;
             CustomStep = original.CustomStep;
-            RotateClockwise = original.RotateClockwise;
         }
 
         public void SetDefaultSpeedAndProp(bool bigRing)
         {
-            if (!CustomSpeed) Speed = bigRing ? EnvironmentRingManager.DefaultBigRingRotationSpeed : EnvironmentRingManager.DefaultSmallRingRotationSpeed;
-            if (!CustomProp) Prop = bigRing ? EnvironmentRingManager.DefaultBigRingProp : EnvironmentRingManager.DefaultSmallRingProp;
+            if (!CustomSpeed)
+                Speed = bigRing ? EnvironmentRingManager.DefaultBigRingRotationSpeed : EnvironmentRingManager.DefaultSmallRingRotationSpeed;
+            if (!CustomProp)
+                Prop = bigRing ? EnvironmentRingManager.DefaultBigRingProp : EnvironmentRingManager.DefaultSmallRingProp;
         }
 
         public void InitializeValues(float startRotation, float defaultRotationAmount, float defaultMaxStep)
@@ -286,7 +309,19 @@ namespace BeatSaber.Environment
             Type = src.Type;
             Value = src.Value;
             FloatValue = src.FloatValue;
-            Speed = EnvironmentRingManager.DefaultZoomSpeed;
+            Extras = src.Extras;
+
+            // Chroma: `speed` (zoom speed) and `step` (distance per ring) override the
+            // environment defaults; a custom step is kept when the parity pass runs.
+            Speed = src.Extras != null && !float.IsNaN(src.Extras._speed)
+                ? src.Extras._speed
+                : EnvironmentRingManager.DefaultZoomSpeed;
+
+            if (src.Extras != null && !float.IsNaN(src.Extras._step))
+            {
+                Step = src.Extras._step;
+                CustomStep = true;
+            }
         }
 
         public float GetRingZoomStep(float currentTime)

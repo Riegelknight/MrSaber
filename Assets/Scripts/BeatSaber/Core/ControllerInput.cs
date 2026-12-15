@@ -1,65 +1,58 @@
 using System;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Liefert den Zustand der PICO-Controller einmal pro Frame:
-    /// X/Y (links), A/B (rechts), Grip (seitliche Taste) und Haupt-/Index-Trigger mit
-    /// Flanken-Erkennung und Haltezeit. Nutzt UnityEngine.XR.InputDevices — unabhängig
-    /// von XRI/InputSystem.
-    /// Taste-Zuordnung: Grip (seitlich) = Easter-Egg-Doppelklick (Schwert ein-/ausfahren),
-    /// Haupt-/Index-Trigger = "Bestätigen" in der Menünavigation.
+    /// Provides the state of the Quest controllers once per frame:
+    /// X/Y (left), A/B (right), grip (side button) and main/index trigger with
+    /// edge detection and hold time. Uses UnityEngine.XR.InputDevices - independent
+    /// of XRI/InputSystem.
+    /// Button mapping: grip (side) = easter egg double click (saber retract/extend),
+    /// main/index trigger = "Confirm" in menu navigation.
     /// </summary>
     public sealed class ControllerInput
     {
-        public bool LeftXPressed { get; private set; }   // X = primaryButton links
-        public bool LeftYPressed { get; private set; }   // Y = secondaryButton links
-        public bool RightAPressed { get; private set; }  // A = primaryButton rechts
-        public bool RightBPressed { get; private set; }  // B = secondaryButton rechts
-
         public bool LeftXWasPressedThisFrame { get; private set; }
         public bool LeftYWasPressedThisFrame { get; private set; }
         public bool RightAWasPressedThisFrame { get; private set; }
         public bool RightBWasPressedThisFrame { get; private set; }
 
-        /// <summary>Seitliche Taste (Grip) — Flanke gedrückt (NUR Easter-Egg-Doppelklick: Schwert ein-/ausfahren).</summary>
+        /// <summary>Side button (grip) - pressed edge (ONLY easter egg double click: saber retract/extend).</summary>
         public bool LeftGripWasPressedThisFrame { get; private set; }
         public bool RightGripWasPressedThisFrame { get; private set; }
 
-        /// <summary>Haupt-/Index-Trigger — Flanke gedrückt ("Bestätigen" in der Menünavigation).</summary>
+        /// <summary>Main/index trigger - pressed edge ("Confirm" in menu navigation).</summary>
         public bool LeftMainTriggerWasPressedThisFrame { get; private set; }
         public bool RightMainTriggerWasPressedThisFrame { get; private set; }
 
-        /// <summary>Doppelklick (2 Pressen binnen ~0,4 s) der Grip-Taste — Easter Egg:
-        /// fährt das jeweilige Lichtschwert ein/aus (jederzeit möglich).</summary>
+        /// <summary>Double click (2 presses within ~0.4 s) of the grip button - easter egg:
+        /// retracts/extends the respective saber (possible at any time).</summary>
         public bool LeftGripDoubleClicked { get; private set; }
         public bool RightGripDoubleClicked { get; private set; }
 
-        public bool LeftXReleasedThisFrame { get; private set; }
-        public bool LeftYReleasedThisFrame { get; private set; }
-        public bool RightAReleasedThisFrame { get; private set; }
-        public bool RightBReleasedThisFrame { get; private set; }
-
-        /// <summary>Losgelassen nach &lt; 2 s (kurz) — zum Öffnen/Schließen des Menüs.</summary>
+        /// <summary>Released after &lt; 2 s (short) - for opening/closing the menu.</summary>
         public bool LeftYReleasedShort { get; private set; }
         public bool RightBReleasedShort { get; private set; }
 
-        /// <summary>Analog-Stick („Joystick") je Hand: x/y −1..1 (nach oben/vorn = +1).</summary>
+        /// <summary>Analog stick ("joystick") per hand: x/y -1..1 (up/forward = +1).</summary>
         public float LeftThumbX { get; private set; }
         public float LeftThumbY { get; private set; }
         public float RightThumbX { get; private set; }
         public float RightThumbY { get; private set; }
 
-        /// <summary>Y allein ≥ 2 s gehalten (einmalig pro Haltedauer; Quit).</summary>
+        /// <summary>Y held for >= 2 s - with <see cref="RightBHeldLong"/> the ONE way to quit
+        /// (once per hold duration). Deliberately the only quit path: no menu-button hold and no
+        /// Y+B combo (removed - "ausschliesslich Y/B ueber 2 s").</summary>
         public bool LeftYHeldLong { get; private set; }
         private bool _leftYLongFired;
 
-        /// <summary>B allein ≥ 2 s gehalten (einmalig pro Haltedauer; Quit).</summary>
+        /// <summary>B held for >= 2 s - with <see cref="LeftYHeldLong"/> the ONE way to quit
+        /// (once per hold duration).</summary>
         public bool RightBHeldLong { get; private set; }
         private bool _rightBLongFired;
 
-        /// <summary>Haltezeit (s) der jeweiligen Taste, 0 wenn nicht gedrückt.</summary>
+        /// <summary>Hold time (s) of the respective button, 0 when not pressed.</summary>
         public float LeftYHoldTime { get; private set; }
         public float RightBHoldTime { get; private set; }
 
@@ -91,8 +84,8 @@ namespace BeatSaber
             if (!_right.isValid) _right = GetDevice(UnityEngine.XR.XRNode.RightHand);
         }
 
-        // Wiederverwendeter Puffer: keine List-Allokation, wenn Controller (neu) erkannt
-        // werden müssen (z. B. nach kurzem Tracking-Verlust).
+        // Reused buffer: no list allocation when controllers need to be (re)detected
+        // (e.g. after a brief loss of tracking).
         private static readonly System.Collections.Generic.List<UnityEngine.XR.InputDevice> _deviceBuffer
             = new System.Collections.Generic.List<UnityEngine.XR.InputDevice>(2);
 
@@ -107,7 +100,7 @@ namespace BeatSaber
             return default;
         }
 
-        /// <summary>Soll jeden Frame aufgerufen werden.</summary>
+        /// <summary>Should be called every frame.</summary>
         public void Update()
         {
             RefreshDevices();
@@ -116,20 +109,20 @@ namespace BeatSaber
             bool y = ReadButton(_left, UnityEngine.XR.CommonUsages.secondaryButton);
             bool a = ReadButton(_right, UnityEngine.XR.CommonUsages.primaryButton);
             bool b = ReadButton(_right, UnityEngine.XR.CommonUsages.secondaryButton);
-            // Seitliche Taste (Grip) — NUR Easter-Egg-Doppelklick (Schwert ein-/ausfahren)
+            // Side button (grip) - ONLY easter egg double click (saber retract/extend)
             bool lg = ReadButton(_left, UnityEngine.XR.CommonUsages.gripButton);
             bool rg = ReadButton(_right, UnityEngine.XR.CommonUsages.gripButton);
-            // Haupt-/Index-Trigger — "Bestätigen" in der Menünavigation
+            // Main/index trigger - "Confirm" in menu navigation
             bool lmt = ReadButton(_left, UnityEngine.XR.CommonUsages.triggerButton);
             bool rmt = ReadButton(_right, UnityEngine.XR.CommonUsages.triggerButton);
 
-            // Analog-Sticks (Joystick)
+            // Analog sticks (joystick)
             Vector2 lstick = ReadAxis(_left, UnityEngine.XR.CommonUsages.primary2DAxis);
             Vector2 rstick = ReadAxis(_right, UnityEngine.XR.CommonUsages.primary2DAxis);
             LeftThumbX = lstick.x; LeftThumbY = lstick.y;
             RightThumbX = rstick.x; RightThumbY = rstick.y;
 
-            // ----- Flanken -----
+            // ----- Edges -----
             LeftXWasPressedThisFrame = x && !_leftXWas;
             LeftYWasPressedThisFrame = y && !_leftYWas;
             RightAWasPressedThisFrame = a && !_rightAWas;
@@ -139,8 +132,8 @@ namespace BeatSaber
             LeftMainTriggerWasPressedThisFrame = lmt && !_leftMainTriggerWas;
             RightMainTriggerWasPressedThisFrame = rmt && !_rightMainTriggerWas;
 
-            // ---- Doppelklick (Easter Egg): zwei Grip-Drucke (SEITLICHE Taste) binnen
-            // eines kurzen Fensters fahren das jeweilige Lichtschwert ein/aus. ----
+            // ---- Double click (easter egg): two grip presses (SIDE button) within
+            // a short window retract/extend the respective saber. ----
             LeftGripDoubleClicked = false;
             RightGripDoubleClicked = false;
             if (LeftGripWasPressedThisFrame)
@@ -148,8 +141,8 @@ namespace BeatSaber
                 float now = Time.unscaledTime;
                 LeftGripDoubleClicked = _lastLeftGripPress >= 0f
                                         && now - _lastLeftGripPress <= GripDoubleClickWindow;
-                // Nach einem Doppelklick neu zählen; abgelaufene Einzeldrücke werden
-                // durch die Fenster-Prüfung oben automatisch verworfen.
+                // Count anew after a double click; expired single presses are
+                // automatically discarded by the window check above.
                 _lastLeftGripPress = LeftGripDoubleClicked ? -1f : now;
             }
             if (RightGripWasPressedThisFrame)
@@ -160,23 +153,18 @@ namespace BeatSaber
                 _lastRightGripPress = RightGripDoubleClicked ? -1f : now;
             }
 
-            LeftXReleasedThisFrame = !x && _leftXWas;
-            LeftYReleasedThisFrame = !y && _leftYWas;
-            RightAReleasedThisFrame = !a && _rightAWas;
-            RightBReleasedThisFrame = !b && _rightBWas;
-
-            // ----- Haltezeiten -----
+            // ----- Hold times -----
             if (y && !_leftYWas) _leftYDownSince = Time.unscaledTime;
             if (b && !_rightBWas) _rightBDownSince = Time.unscaledTime;
 
             LeftYHoldTime = y ? Time.unscaledTime - _leftYDownSince : 0f;
             RightBHoldTime = b ? Time.unscaledTime - _rightBDownSince : 0f;
 
-            // Kurzes Loslassen (Dauer < 2 s)
+            // Short release (duration < 2 s)
             LeftYReleasedShort = (!y && _leftYWas) && (Time.unscaledTime - _leftYDownSince) < 2f;
             RightBReleasedShort = (!b && _rightBWas) && (Time.unscaledTime - _rightBDownSince) < 2f;
 
-            // ---- Einzeltasten lang halten (Rund-um-Quit) ----
+            // ---- Holding Y or B long: the ONE quit path (>= 2 s, see LeftYHeldLong) ----
             if (y && LeftYHoldTime >= 2f && !_leftYLongFired)
             {
                 _leftYLongFired = true;
@@ -198,11 +186,6 @@ namespace BeatSaber
                 RightBHeldLong = false;
             }
             if (!b) _rightBLongFired = false;
-
-            LeftXPressed = x;
-            LeftYPressed = y;
-            RightAPressed = a;
-            RightBPressed = b;
 
             _leftXWas = x;
             _leftYWas = y;

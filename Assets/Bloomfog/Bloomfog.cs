@@ -51,6 +51,13 @@ public class Bloomfog : ScriptableRendererFeature
     // wird vom Feature NICHT angefasst (sonst würde ihr FOV überschrieben).
     public static Camera CaptureCamera;
 
+    // QuestSaber's shared code publishes OutputTexture from the main thread (URP 17 path). On URP 14 this pass
+    // sets the global texture itself (cmd.SetGlobalTexture below), so there is nothing to publish: null.
+    public static Texture OutputTexture => null;
+
+    /// <summary>Shown in the debug log (shared code). The URP 14 pass sets the global itself.</summary>
+    public static string Status = "urp14";
+
     private BloomFogPass bloomFogPass;
 
 

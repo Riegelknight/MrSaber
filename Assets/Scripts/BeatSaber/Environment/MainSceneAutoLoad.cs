@@ -1,14 +1,14 @@
 // ==============================================================================
-//  MainSceneAutoLoad — No-op-Ersatz für ArcViewers Utility-Skript.
+//  MainSceneAutoLoad - no-op replacement for ArcViewer's utility script.
 // ==============================================================================
-//  Die übernommenen Umgebungs-SZENEN tragen dieses Skript am Szenen-Wurzelobjekt
-//  (ArcViewer lädt damit beim Direktspielen einer Umgebung die Hauptszene). In
-//  MrSaber ist das nicht nötig — die Datei existiert nur, damit die GUID-treue
-//  Szenen-Referenz sauber bindet (sonst „missing script …"-Warnung).
+//  The adopted environment SCENES carry this script on the scene root object
+//  (ArcViewer uses it to load the main scene when playing an environment directly). In
+//  MrSaber this is not necessary - the file exists only so that the GUID-faithful
+//  scene reference binds cleanly (otherwise "missing script ..." warning).
 // ==============================================================================
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public class MainSceneAutoLoad : MonoBehaviour
     {

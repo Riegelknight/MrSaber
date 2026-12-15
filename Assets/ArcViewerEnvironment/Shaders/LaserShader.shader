@@ -1,16 +1,16 @@
 // ==============================================================================
-//  LaserShader — Emissiver Laserstrahl der ArcViewer-Umgebung.
+//  LaserShader - emissive laser beam of the ArcViewer environment.
 // ==============================================================================
-//  Runde 09.10: Auf den ArcViewer-ORIGINALstand zurückgesetzt (1:1 Port aus
-//  ArcViewer-main `Assets/Shaders/Environment/LaserShader.shader`): Der Strahl
-//  liest jetzt die Bloomfog-Textur (`_BloomfogTex`, BloomFog.cginc) und blendet
-//  damit Nahbereich in den weichen Leuchtnebel — exakt der ArcViewer-Look.
-//  Vorher stand hier eine „angepasste" Variante OHNE Fog-Anwendung (die Textur
-//  wurde nie gelesen → alles wirkte matt und der Capture-Aufwand war umsonst).
-//  Property-Namen `_LaserColor`/`_ColorMult` identisch (LightHandler setzt sie
-//  per MaterialPropertyBlock); die Fog-Properties tragen ArcViewers Material-
-//  Werte als Defaults (Laser.mat dort: _FogScale 0,5 — MrSabers Material hat
-//  das Property nicht, der Shader-Default übernimmt es).
+//  Round 09.10: reset to the ArcViewer ORIGINAL state (1:1 port from
+//  ArcViewer-main `Assets/Shaders/Environment/LaserShader.shader`): The beam
+//  now reads the Bloomfog texture (`_BloomfogTex`, BloomFog.cginc) and blends
+//  the near range into the soft glowing fog with it - exactly the ArcViewer look.
+//  Previously there was an "adapted" variant here WITHOUT fog application (the texture
+//  was never read -> everything looked dull and the capture effort was wasted).
+//  Property names `_LaserColor`/`_ColorMult` identical (LightHandler sets them
+//  via MaterialPropertyBlock); the fog properties carry ArcViewer's material
+//  values as defaults (Laser.mat there: _FogScale 0.5 - MrSaber's material does not have
+//  the property, the shader default takes it over).
 // ==============================================================================
 Shader "Custom/LaserShader"
 {
@@ -67,7 +67,7 @@ Shader "Custom/LaserShader"
                 o.vertex = UnityObjectToClipPos(v.vertex);
 
                 BLOOM_FOG_INITIALIZE_VERT(o, v.vertex);
-                o.fogCoord = 0; // wird im Fragment aus screenPos bestimmt (Init. gegen Shader-Warnung)
+                o.fogCoord = 0; // is determined in the fragment from screenPos (init. against shader warning)
                 return o;
             }
 

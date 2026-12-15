@@ -1,10 +1,10 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Einfacher Objektpool für NoteViews (ersetzt den Zenject-MemoryPool der Referenz).
+    /// Simple object pool for NoteViews (replaces the reference's Zenject memory pool).
     /// </summary>
     public static class NotePool
     {
@@ -30,11 +30,11 @@ namespace BeatSaber
             _free.Push(view);
         }
 
-        /// <summary>Alle aktiven Noten zurueckholen (Songwechsel): alte Noten wuerden sonst ins neue Lied fliegen.</summary>
+        /// <summary>Return all active notes (song change): old notes would otherwise fly into the new song.</summary>
         public static void ReturnAll()
         {
             if (_root == null) return;
-            var active = _root.GetComponentsInChildren<NoteView>(); // nur aktive (gepoolte sind inaktiv)
+            var active = _root.GetComponentsInChildren<NoteView>(); // active only (pooled ones are inactive)
             for (int i = 0; i < active.Length; i++) Return(active[i]);
         }
 
@@ -55,14 +55,14 @@ namespace BeatSaber
             rb.isKinematic = true;
             rb.useGravity = false;
 
-            // Der Pfeil ist in das Noten-Mesh eingebacken (siehe NoteView.BakeArrowMesh) —
-            // kein separates Pfeil-Objekt mehr. Bei gerichteten Noten setzt Spawn das
-            // "Arrowed"-Mesh samt Material-Array (0=Körper, 1=Pfeil).
+            // The arrow is baked into the note mesh (see NoteView.BakeArrowMesh) -
+            // no separate arrow object anymore. For directional notes, Spawn sets the
+            // "Arrowed" mesh together with the material array (0=body, 1=arrow).
             var noteView = go.AddComponent<NoteView>();
 
-            // Dot-Marker (nur bei Richtung 8/9): weißer Kreis, mittig auf der Vorderfläche,
-            // Durchmesser = 1/4 der Box. Kleiner Tiefen-Versatz verhindert Z-Fighting mit
-            // der Würfelfläche. Das Mesh hat Radius 0,5 (Durchmesser 1) -> localScale = Durchmesser.
+            // Dot marker (only for direction 8/9): white circle, centered on the front face,
+            // diameter = 0.35 of the box. A small depth offset prevents Z-fighting with
+            // the cube face. The mesh has radius 0.5 (diameter 1) -> localScale = diameter.
             var dotGo = new GameObject("Dot");
             var dotMr = dotGo.AddComponent<MeshRenderer>();
             var dotMf = dotGo.AddComponent<MeshFilter>();
@@ -74,10 +74,10 @@ namespace BeatSaber
             dotGo.transform.localScale = Vector3.one * (GameConfig.NoteSize * 0.35f);
             noteView.AttachDot(dotGo.transform);
 
-            // false = lokale Skalierung (1) beibehalten: Der Raum-Root (_gameRoot) skaliert
-            // dann Größe UND Abstände der Noten einheitlich. Mit 'true' würde Unity die
-            // Skalierung kompensieren (Note bleibt gleich groß, Abstände skalieren trotzdem)
-            // — genau dieses falsche Verhältnis war der Fehler.
+            // false = keep local scale (1): the room root (_gameRoot) then scales
+            // both the size AND the spacing of the notes uniformly. With 'true' Unity would
+            // compensate the scaling (note stays the same size, spacing still scales)
+            // - exactly this wrong ratio was the bug.
             if (_root != null) go.transform.SetParent(_root, false);
             return noteView;
         }

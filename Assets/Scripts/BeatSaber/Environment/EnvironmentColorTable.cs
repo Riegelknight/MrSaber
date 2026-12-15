@@ -1,14 +1,14 @@
 // ==============================================================================
-//  EnvironmentColorTable — Default-Farbsätze je ArcViewer-Umgebung.
+//  EnvironmentColorTable - default color sets per ArcViewer environment.
 // ==============================================================================
-//  Werte 1:1 aus ArcViewers ColorManager (`GetEnvironmentColors`): jede Umgebung
-//  hat eigene Default-Lichtfarben (Rot/Blau nur in den meisten Standard-Umgebungen).
-//  Map-eigene Farben (`_envColor*`) überschreiben diese Defaults zur Laufzeit.
-//  Kontext: Architektur siehe PROJECT_NOTES.md (Projektwurzel).
+//  Values 1:1 from ArcViewer's ColorManager (`GetEnvironmentColors`): each environment
+//  has its own default light colors (red/blue only in most standard environments).
+//  Map-specific colors (`_envColor*`) override these defaults at runtime.
+//  Context: architecture see PROJECT_NOTES.md (project root).
 // ==============================================================================
 using UnityEngine;
 
-namespace BeatSaber.Environment
+namespace QuestSaber.Environment
 {
     public static class EnvironmentColorTable
     {

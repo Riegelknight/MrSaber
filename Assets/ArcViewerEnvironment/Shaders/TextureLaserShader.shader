@@ -1,9 +1,9 @@
 // ==============================================================================
-//  TextureLaserShader — texturierte Leuchtflächen.
+//  TextureLaserShader - textured glowing surfaces.
 // ==============================================================================
-//  Runde 09.10: Auf den ArcViewer-ORIGINALstand zurückgesetzt (1:1 Port) — die
-//  texturierten Leuchtflächen (Logos/Fenster) lesen jetzt ebenfalls die Bloomfog-
-//  Textur. Vorher reine Emission ohne Fog (matt). Property-Namen identisch.
+//  Round 09.10: reset to the ArcViewer ORIGINAL state (1:1 port) - the
+//  textured glowing surfaces (logos/windows) now also read the Bloomfog
+//  texture. Previously pure emission without fog (dull). Property names identical.
 // ==============================================================================
 Shader "Custom/TextureLaserShader"
 {
@@ -66,7 +66,7 @@ Shader "Custom/TextureLaserShader"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
 
                 BLOOM_FOG_INITIALIZE_VERT(o, v.vertex);
-                o.fogCoord = 0; // wird im Fragment aus screenPos bestimmt (Init. gegen Shader-Warnung)
+                o.fogCoord = 0; // is determined in the fragment from screenPos (init. against shader warning)
                 return o;
             }
 

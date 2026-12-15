@@ -2,11 +2,11 @@ using System;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Startet das Beat-Saber-Spiel automatisch in der SampleScene (kein Szenen-YAML-Eingriff nötig):
-    /// erzeugt den GameManager; die vorhandene Passthrough-Kette (PicoSeeThrough) bleibt unangetastet.
+    /// Starts the Beat Saber game automatically in the SampleScene (no scene YAML intervention needed):
+    /// creates the GameManager; the existing passthrough chain (MetaSeeThrough) remains untouched.
     /// </summary>
     public static class GameBootstrap
     {
@@ -20,25 +20,24 @@ namespace BeatSaber
                     : "";
                 if (string.IsNullOrEmpty(scene) || !scene.StartsWith("SampleScene", StringComparison.Ordinal))
                 {
-                    Debug.Log("[BeatSaber] Keine SampleScene -> Boot übersprungen.");
+                    Debug.Log("[QuestSaber] No SampleScene -> boot skipped.");
                     return;
                 }
 
                 ProjectInfo.LogVersions();
 
-                var existing = GameObject.Find("[BeatSaberGame]");
+                var existing = GameObject.Find("[QuestSaberGame]");
                 if (existing != null) return;
 
-                var go = new GameObject("[BeatSaberGame]");
+                var go = new GameObject("[QuestSaberGame]");
                 UnityEngine.Object.DontDestroyOnLoad(go);
                 go.AddComponent<GameManager>();
-                Debug.Log("[BeatSaber] Gestartet.");
+                Debug.Log("[QuestSaber] Started.");
             }
             catch (Exception ex)
             {
-                Debug.LogError("[BeatSaber] Boot fehlgeschlagen: " + ex);
+                Debug.LogError("[QuestSaber] Boot failed: " + ex);
             }
         }
     }
 }
-// refresh-touch

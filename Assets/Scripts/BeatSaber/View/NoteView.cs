@@ -2,35 +2,35 @@ using System;
 using UnityEngine;
 using EzySlice;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     public enum NoteKind { Red, Blue, Bomb }
 
     /// <summary>
-    /// Eine Note/Bombe: gleichmäßiger Flug entlang der Score-Uhr (NJS der Map), sofortige
-    /// chart-treue Ausrichtung, Entsorgung hinter dem Spieler und optisches Zerschneiden
-    /// via EzySlice (Körper und Pfeil, mit Querschnittsfläche).
+    /// A note/bomb: uniform flight along the score clock (NJS of the map), immediate
+    /// chart-faithful orientation, disposal behind the player and visual slicing
+    /// via EzySlice (body and arrow, with a cross-section surface).
     /// </summary>
-    [DefaultExecutionOrder(-100)] // Positions-Update VOR GameManager (Treffer-Test im LateUpdate)
+    [DefaultExecutionOrder(-100)] // position update BEFORE GameManager (hit test in LateUpdate)
     public sealed class NoteView : MonoBehaviour
     {
         public NoteModel Note { get; private set; }
         public NoteKind Kind { get; private set; }
         public bool IsConsumed { get; private set; }
 
-        /// <summary>v3/v4-Chain-Kopf: wird mit max. 85 Punkten (statt 115) gewertet.</summary>
+        /// <summary>v3/v4 chain head: scored with max. 85 points (instead of 115).</summary>
         public bool IsChainHead => Note != null && Note._isChainHead;
 
-        /// <summary>Pfeilrichtung der Note (0..7 gerichtet, 8/9 = Dot/aus jeder Richtung gültig).</summary>
+        /// <summary>Arrow direction of the note (0..7 directional, 8/9 = dot/valid from any direction).</summary>
         public int CutDirection => _cutDirection;
 
         public Action<NoteView> OnPassedMiss;
         public Action<NoteView> OnComboBreak;
 
-        /// <summary>True, wenn der letzte TrySlice-Aufruf ein gültiger Schnitt war (Score-Routing).</summary>
+        /// <summary>True if the last TrySlice call was a valid cut (score routing).</summary>
         public bool WasValidSlice { get; private set; }
 
-        /// <summary>Beat-Zeitpunkt der Note in Lied-Sekunden (für die Timing-Bewertung).</summary>
+        /// <summary>Beat time of the note in song seconds (for timing evaluation).</summary>
         public float HitTime { get; private set; }
 
         private Rigidbody _rb;
@@ -38,21 +38,23 @@ namespace BeatSaber
         private MeshFilter _bodyFilter;
         private Transform _dot;
         private bool _moving;
-        private float _njs;              // Map-Tempo (Basis-Einheiten/s, aus den Song-Daten)
-        private float _reactionTime;     // Sekunden bis zur halben Sprungdistanz
-        private float _halfJumpDistance; // Meter (Basis-Einheiten)
-        private Quaternion _targetRotation;    // Endausrichtung (Pfeilrichtung)
-        private float _targetRotationZ;         // Ziel-Z-Winkel (Grad), z. B. für Noodle-Flip
-        // Muster-Effekte (nur wenn das Muster sie vorgibt, sonst neutral):
-        private Vector3 _targetBase;     // Zielposition (x/y) ohne Z-(Flug)-Anteil
-        private float _startY;           // Start-Höhe der Stapel-Animation (== Zielhöhe bei normalen Noten)
-        private float _flipStartX;       // Start-X bei überkreuzten Doppeln
-        private float _flipYHeight;      // 0 = kein Flip; sonst ±0.45/-0.15 (ArcViewer)
-        private int _cutDirection; // 0..7 gerichtet, 8/9 = beliebig (aus jeder Richtung schneidbar)
+        /// <summary>True once the constant target rotation was written for this spawn.</summary>
+        private bool _rotationApplied;
+        private float _njs;              // map tempo (base units/s, from the song data)
+        private float _reactionTime;     // seconds until half the jump distance
+        private float _halfJumpDistance; // meters (base units)
+        private Quaternion _targetRotation;    // final orientation (arrow direction)
+        private float _targetRotationZ;         // target Z angle (degrees), e.g. for Noodle flip
+        // pattern effects (only if the pattern specifies them, otherwise neutral):
+        private Vector3 _targetBase;     // target position (x/y) without the Z (flight) component
+        private float _startY;           // start height of the stack animation (== target height for normal notes)
+        private float _flipStartX;       // start X for crossed doubles
+        private float _flipYHeight;      // 0 = no flip; otherwise ±0.45/-0.15 (ArcViewer)
+        private int _cutDirection; // 0..7 directional, 8/9 = any (cuttable from any direction)
 
-        // ---------- Statische Material-/Mesh-Ladehilfen ----------
-        // Der Pfeil wird in das Körper-Mesh eingebacken (Sub-Mesh 1) — kein separates
-        // Pfeil-Objekt mehr. Material-Array ist immer [0]=Körper, [1]=Pfeil.
+        // ---------- Static material/mesh loading helpers ----------
+        // The arrow is baked into the body mesh (sub-mesh 1) - no separate
+        // arrow object anymore. The material array is always [0]=body, [1]=arrow.
         private static Material _redBody, _blueBody, _bombBody, _arrowRed, _arrowBlue;
         private static Mesh _bodyMesh, _bombMesh, _arrowMesh, _chainHeadMesh;
         private static Mesh _bodyMeshArrowed, _chainHeadMeshArrowed;
@@ -61,68 +63,82 @@ namespace BeatSaber
         private static Mesh _dotMesh;
         private static bool _assetsLoaded;
 
+        // ---- Slice budget (perf guard) --------------------------------------
+        // EzySlice builds TWO new meshes + TWO GameObjects per cut, synchronously on the
+        // main thread (that is the single most expensive thing a hit does). At high note
+        // density (streams, 8+ notes/s) it alone can push a frame over budget on Quest.
+        // Gameplay (score, haptics, sparks) ALWAYS happens - only the visual split is
+        // capped per frame, so the picture degrades instead of the frame rate.
+        private static int _sliceFrame = -1;
+        private static int _sliceCountThisFrame;
+        private const int MaxVisualSlicesPerFrame = 6;
+
         /// <summary>
-        /// Pfeil-Auflagepunkt (lokal): obere Notenhälfte, bündig auf der Vorderfläche
-        /// (BeatSaberClone-Referenz: Box 0,45 → Pfeil bei y = 0,125, z = −0,225; bei
-        /// Notengröße 0,5 also y = 0,125, z = −0,25). Der Pfeil wird beim Einbacken um
-        /// diesen Punkt versetzt, das Mesh liegt damit flach auf der Note auf.
+        /// Arrow contact point (local): upper half of the note, flush with the front face
+        /// (BeatSaberClone reference: box 0.45 -> arrow at y = 0.125, z = -0.225; for
+        /// note size 0.5 that is y = 0.125, z = -0.25). When baking, the arrow is offset by
+        /// this point, so the mesh lies flat on the note.
         /// </summary>
         private static readonly Vector3 ArrowLocalPos = new Vector3(0f, 0.125f, -GameConfig.NoteSize * 0.5f);
 
         public static Mesh CachedBodyMesh { get { EnsureAssetsLoaded(); return _bodyMesh; } }
         public static Mesh CachedDotMesh { get { EnsureAssetsLoaded(); return _dotMesh; } }
         public static Material CachedDotMaterial { get { EnsureAssetsLoaded(); return _dotMaterial; } }
-        /// <summary>Noten-Körpermaterialien (BeatSaberClone-Stil) — von ChainView mitgenutzt,
-        /// damit Ketten-Glieder exakt denselben Look haben.</summary>
+        /// <summary>Note body materials (BeatSaberClone style) - also used by ChainView
+        /// so that chain links have exactly the same look.</summary>
         public static Material BodyMaterialRed { get { EnsureAssetsLoaded(); return _redBody; } }
         public static Material BodyMaterialBlue { get { EnsureAssetsLoaded(); return _blueBody; } }
+        /// <summary>Body + baked arrow mesh and the arrow materials (editor VisualProbe renders real notes).</summary>
+        public static Mesh CachedBodyMeshArrowed { get { EnsureAssetsLoaded(); return _bodyMeshArrowed; } }
+        public static Material ArrowMaterialRed { get { EnsureAssetsLoaded(); return _arrowRed; } }
+        public static Material ArrowMaterialBlue { get { EnsureAssetsLoaded(); return _arrowBlue; } }
 
-        /// <summary>Weißer Kreis-Marker der Dot-Noten (Richtung 8/9), Kind der Note.</summary>
+        /// <summary>White circle marker of the dot notes (direction 8/9), child of the note.</summary>
         public void AttachDot(Transform dot) => _dot = dot;
 
         public static void EnsureAssetsLoaded()
         {
             if (_assetsLoaded) return;
             _assetsLoaded = true;
-            // Referenz 1:1 BeatSaberClone: Notenkörper = flache Unlit-Graphen (Rot/Blau, kein
-            // Leuchten), Pfeile = Emission-Graphen. new Material(shader) liefert die
-            // Graph-Defaults = exakt das eingebettete Material der Referenz.
-            _redBody = BuildGraphMaterial("BeatSaberDemo/Shaders/RedUnlit");
-            _blueBody = BuildGraphMaterial("BeatSaberDemo/Shaders/BlueUnlit");
-            // Mine (Bombe): Modell + Material aus dem Referenz-Viewer ArcViewer
+            // Note body: reference flat Unlit graphs (red/blue) - the PBR/cubemap attempt
+            // BUILT DARK DINGY cubes on device (user feedback apk4: "Noten sind hässlich").
+            // The reference look wins; the arrows carry the color glow (emission graphs).
+            _redBody = BuildGraphMaterial("QuestSaberDemo/Shaders/RedUnlit");
+            _blueBody = BuildGraphMaterial("QuestSaberDemo/Shaders/BlueUnlit");
+            // Mine (bomb): model + material from the reference viewer ArcViewer
             // (Models/Bomb.obj + Materials/Bomb.mat, NoteShader/Cubemap). Fallback BlackMat.
-            _bombBody = Resources.Load<Material>("BeatSaberDemo/Materials/Bomb");
-            if (_bombBody == null) _bombBody = Resources.Load<Material>("BeatSaberDemo/Materials/BlackMat");
-            _arrowRed = BuildGraphMaterial("BeatSaberDemo/Shaders/RedEmission");
-            _arrowBlue = BuildGraphMaterial("BeatSaberDemo/Shaders/BlueEmission");
-            if (_arrowRed == null) _arrowRed = Resources.Load<Material>("BeatSaberDemo/Materials/RedMat");
-            if (_arrowBlue == null) _arrowBlue = Resources.Load<Material>("BeatSaberDemo/Materials/BlueMat");
+            _bombBody = Resources.Load<Material>("QuestSaberDemo/Materials/Bomb");
+            if (_bombBody == null) _bombBody = Resources.Load<Material>("QuestSaberDemo/Materials/BlackMat");
+            _arrowRed = BuildGraphMaterial("QuestSaberDemo/Shaders/RedEmission");
+            _arrowBlue = BuildGraphMaterial("QuestSaberDemo/Shaders/BlueEmission");
+            if (_arrowRed == null) _arrowRed = Resources.Load<Material>("QuestSaberDemo/Materials/RedMat");
+            if (_arrowBlue == null) _arrowBlue = Resources.Load<Material>("QuestSaberDemo/Materials/BlueMat");
 
-            // Notenkörper = BeatSaberClone-Würfel Box.fbx (auf 0,50 m importiert und
-            // read/write enabled → EzySlice kann ihn zerschneiden). WICHTIG: Ein Mesh mit
-            // `isReadable: 0` (z. B. ArcViewers Cube.fbx) lässt den Schnitt stillschweigend
-            // ausfallen — die Schnitt-Optik verschwindet dann komplett.
-            var bodyPrefab = Resources.Load<GameObject>("BeatSaberDemo/Models/Box");
+            // Note body = BeatSaberClone cube Box.fbx (imported at 0.50 m and
+            // read/write enabled -> EzySlice can slice it). IMPORTANT: a mesh with
+            // `isReadable: 0` (e.g. ArcViewer's Cube.fbx) makes the cut silently
+            // fail - the cut visual then disappears completely.
+            var bodyPrefab = Resources.Load<GameObject>("QuestSaberDemo/Models/Box");
             if (bodyPrefab != null)
             {
                 var mf = bodyPrefab.GetComponentInChildren<MeshFilter>();
                 if (mf != null) _bodyMesh = mf.sharedMesh;
             }
-            var arrowPrefab = Resources.Load<GameObject>("BeatSaberDemo/Models/Arrow");
+            var arrowPrefab = Resources.Load<GameObject>("QuestSaberDemo/Models/Arrow");
             if (arrowPrefab != null)
             {
                 var mf = arrowPrefab.GetComponentInChildren<MeshFilter>();
                 if (mf != null) _arrowMesh = mf.sharedMesh;
             }
-            // Chain-Kopf-Mesh (ArcViewer ChainHead.fbx).
-            var chainHeadPrefab = Resources.Load<GameObject>("BeatSaberDemo/Models/ChainHead");
+            // Chain head mesh (ArcViewer ChainHead.fbx).
+            var chainHeadPrefab = Resources.Load<GameObject>("QuestSaberDemo/Models/ChainHead");
             if (chainHeadPrefab != null)
             {
                 var mf = chainHeadPrefab.GetComponentInChildren<MeshFilter>();
                 if (mf != null) _chainHeadMesh = mf.sharedMesh;
             }
-            // Minen-Mesh (ArcViewer-Modell; nullptr = alte Würfel-Optik bleibt).
-            var bombPrefab = Resources.Load<GameObject>("BeatSaberDemo/Models/Bomb");
+            // mine mesh (ArcViewer model; nullptr = old cube look remains).
+            var bombPrefab = Resources.Load<GameObject>("QuestSaberDemo/Models/Bomb");
             if (bombPrefab != null)
             {
                 var mf = bombPrefab.GetComponentInChildren<MeshFilter>();
@@ -130,31 +146,31 @@ namespace BeatSaber
             }
             if (_bodyMesh == null) _bodyMesh = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
 
-            // Den Pfeil fest in den Körper einbacken (EIN Mesh, 2 Sub-Meshes: 0=Körper, 1=Pfeil).
-            // So ist der Pfeil Teil der Note (kein separates Pfeil-Objekt mehr) und wird beim
-            // Schnitt als ein Stück mitgeschnitten. Beide Quell-Meshes sind read/write enabled.
+            // Bake the arrow firmly into the body (ONE mesh, 2 sub-meshes: 0=body, 1=arrow).
+            // This way the arrow is part of the note (no separate arrow object anymore) and is
+            // sliced along with it as one piece. Both source meshes are read/write enabled.
             if (_bodyMesh != null && _arrowMesh != null)
                 _bodyMeshArrowed = BakeArrowMesh(_bodyMesh, _arrowMesh, ArrowLocalPos);
             if (_chainHeadMesh != null && _arrowMesh != null)
                 _chainHeadMeshArrowed = BakeArrowMesh(_chainHeadMesh, _arrowMesh, ArrowLocalPos);
 
-            // Material-Arrays (0=Körper, 1=Pfeil) einmalig — kein GC beim Spawn.
+            // material arrays (0=body, 1=arrow) one-time - no GC on spawn.
             _matRedArrow = new[] { _redBody, _arrowRed };
             _matBlueArrow = new[] { _blueBody, _arrowBlue };
             _matRed = new[] { _redBody };
             _matBlue = new[] { _blueBody };
             _matBomb = new[] { _bombBody };
 
-            // Dot-Marker: weißer, gefüllter Kreis (Durchmesser = 1/4 der Box, siehe NotePool).
-            // Eigenes Mesh (Dreiecksfächer) + flaches weißes Unlit-Material; unabhängig von
-            // den Noten-Graphen, damit der Kreis neutral weiß bleibt.
+            // Dot marker: white, filled circle (diameter = 0.35 of the box, see NotePool).
+            // Own mesh (triangle fan) + flat white unlit material; independent of
+            // the note graphs so that the circle stays neutral white.
             _dotMesh = BuildCircleMesh(48, 0.5f);
             _dotMaterial = BuildWhiteUnlitMaterial();
         }
 
         /// <summary>
-        /// Kreis-Mesh in der XY-Ebene (Normal −Z), Radius in lokalen Einheiten. Als
-        /// Dreiecksfächer aufgebaut; der Durchmesser ist damit 2 × <paramref name="radius"/>.
+        /// Circle mesh in the XY plane (normal -Z), radius in local units. Built as a
+        /// triangle fan; the diameter is thus 2 × <paramref name="radius"/>.
         /// </summary>
         private static Mesh BuildCircleMesh(int segments, float radius)
         {
@@ -181,7 +197,7 @@ namespace BeatSaber
             return mesh;
         }
 
-        /// <summary>Flaches weißes Unlit-Material (URP/Unlit, Fallbacks wie im übrigen Projekt).</summary>
+        /// <summary>Flat white unlit material (URP/Unlit, fallbacks as in the rest of the project).</summary>
         private static Material BuildWhiteUnlitMaterial()
         {
             var shader = Shader.Find("Universal Render Pipeline/Unlit");
@@ -194,13 +210,13 @@ namespace BeatSaber
             return mat;
         }
 
-        /// <summary>Material aus einem Referenz-ShaderGraph (Graph-Defaults = eingebettetes Material).</summary>
+        /// <summary>Material from a reference shader graph (graph defaults = embedded material).</summary>
         private static Material BuildGraphMaterial(string resourcePath)
         {
             var shader = Resources.Load<Shader>(resourcePath);
             if (shader == null)
             {
-                Debug.LogWarning("[BeatSaber] Referenz-ShaderGraph nicht geladen: " + resourcePath);
+                Debug.LogWarning("[QuestSaber] Reference shader graph not loaded: " + resourcePath);
                 return null;
             }
             var mat = new Material(shader);
@@ -209,11 +225,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Backt den flachen Pfeil auf den Notenkörper: EIN Mesh mit 2 Sub-Meshes
-        /// (0 = Körper, 1 = Pfeil um <paramref name="offset"/> versetzt). Der Pfeil ist
-        /// damit Teil der Note und wird von EzySlice automatisch mitgeschnitten.
-        /// Normalen und UVs werden mit übernommen (die Referenz-Graphen nutzen beide),
-        /// Tangenten bewusst nicht (die Graphen brauchen sie nicht; EzySlice kommt ohne klar).
+        /// Bakes the flat arrow onto the note body: ONE mesh with 2 sub-meshes
+        /// (0 = body, 1 = arrow offset by <paramref name="offset"/>). The arrow is thus
+        /// part of the note and is automatically sliced along by EzySlice.
+        /// Normals and UVs are carried over as well (the reference graphs use both),
+        /// tangents deliberately not (the graphs do not need them; EzySlice copes without).
         /// </summary>
         private static Mesh BakeArrowMesh(Mesh body, Mesh arrow, Vector3 offset)
         {
@@ -255,7 +271,7 @@ namespace BeatSaber
             return mesh;
         }
 
-        // ---------- Lebenszyklus ----------
+        // ---------- Lifecycle ----------
 
         public void Spawn(NoteModel note, Vector3 position,
             float hitTime, float njs, float reactionTime, float halfJumpDistance,
@@ -272,10 +288,10 @@ namespace BeatSaber
             _halfJumpDistance = halfJumpDistance;
             _moving = true;
 
-            // Aussehen: Der Pfeil ist bereits in das Körper-Mesh eingebacken (Sub-Mesh 1),
-            // daher nur noch Mesh + Material-Array setzen. Pfeil nur bei gerichteten Noten
-            // (0..7); bei 8/9 („Dot": aus jeder Richtung schneidbar) bleibt der Block
-            // pfeillos — wie im Original.
+            // Appearance: the arrow is already baked into the body mesh (sub-mesh 1),
+            // so only the mesh + material array need to be set. Arrow only for directional notes
+            // (0..7); for 8/9 ("dot": cuttable from any direction) the block remains
+            // arrowless - as in the original.
             if (_bodyRenderer == null) _bodyRenderer = GetComponent<MeshRenderer>();
             if (_bodyFilter == null) _bodyFilter = GetComponent<MeshFilter>();
             bool showArrow = Kind != NoteKind.Bomb && note._cutDirection <= 7;
@@ -301,15 +317,17 @@ namespace BeatSaber
             if (_bodyFilter != null && bodyMesh != null) _bodyFilter.sharedMesh = bodyMesh;
             if (_bodyRenderer != null) _bodyRenderer.sharedMaterials = bodyMats;
 
-            // Dot-Noten (Richtung 8/9, pfeillos): weißer Kreis-Marker (separates Kind) statt Pfeil.
+            // dot notes (direction 8/9, arrowless): white circle marker (separate child) instead of an arrow.
             bool showDot = Kind != NoteKind.Bomb && note._cutDirection >= 8;
             if (_dot != null) _dot.gameObject.SetActive(showDot);
 
-            // Richtung = Pfeilrichtung + v3/v4-Winkel-Offset „a" (ArcViewer CalculateObjectAngle(d,a)).
+            // direction = arrow direction + v3/v4 angle offset "a" (ArcViewer CalculateObjectAngle(d,a)).
             _targetRotationZ = TargetRotationZ(note._cutDirection) + note._angleOffset;
-            // Noodle Extensions: freie Rotation (worldRotation/localRotation) überschreibt die
-            // Pfeilrichtung; `flip` spiegelt sie. Bei freier Rotation entfällt das Z-Einrotieren.
+            // Noodle Extensions: free rotation (worldRotation/localRotation) overrides the
+            // arrow direction; `flip` mirrors it. With free rotation the Z rotation is omitted.
             var noodle = note._customData;
+            if (noodle != null && noodle.Flip) _targetRotationZ = -_targetRotationZ;
+
             if (noodle != null && noodle.HasWorldRotation)
             {
                 var q = noodle.WorldRotation;
@@ -325,30 +343,30 @@ namespace BeatSaber
             {
                 _targetRotation = Quaternion.Euler(0f, 0f, _targetRotationZ);
             }
-            if (noodle != null && noodle.Flip) _targetRotationZ = -_targetRotationZ;
             _targetRotationZ = _targetRotation.eulerAngles.z;
             _cutDirection = note._cutDirection;
 
-            // Noodle-Scale (v3 `scale`) — die Trefferbox skaliert mit (lossyScale).
+            // Noodle scale (v3 `scale`) - the hitbox scales with it (lossyScale).
             transform.localScale = noodle != null && noodle.HasScale
                 ? new Vector3(noodle.Scale[0], noodle.Scale[1], noodle.Scale[2])
                 : Vector3.one;
 
-            // Muster-Effekte (vom GameManager aus dem Chart berechnet): Stapel-Start-Höhe
-            // und Flip-Daten. Bei normalen Noten ist startY == Ziel-Y und flipYHeight == 0 —
-            // dann fliegt die Note gerade (kein Effekt).
+            // Pattern effects (computed by the GameManager from the chart): stack start height
+            // and flip data. For normal notes startY == target Y and flipYHeight == 0 -
+            // then the note flies straight (no effect).
             _targetBase = position;
             _startY = startY;
             _flipStartX = flipStartX;
             _flipYHeight = flipYHeight;
 
-            // Position ist eine BASIS-Position im Raum-Root (_gameRoot). Der Root skaliert
-            // den kompletten Raum (PlayerProfile.Scale) — deshalb lokal setzen, nicht welt.
+            // Position is a BASE position in the room root (_gameRoot). The root scales
+            // the entire room (PlayerProfile.Scale) - therefore set it locally, not in world space.
             transform.localPosition = new Vector3(
                 Mathf.Approximately(_flipYHeight, 0f) ? position.x : flipStartX,
                 _startY + GameConfig.FieldHeightOffsetMeters, position.z);
-            // Chart-treue Ausrichtung: Pfeilrichtung steht ab dem ersten Frame fest.
+            // chart-faithful orientation: the arrow direction is fixed from the first frame.
             transform.localRotation = _targetRotation;
+            _rotationApplied = true;
             gameObject.SetActive(true);
         }
 
@@ -356,15 +374,21 @@ namespace BeatSaber
         {
             if (!_moving) return;
 
-            // Position aus der Visual-Uhr (Score-Uhr + ggf. Noten-Offset — der verschiebt
-            // jetzt ALLES gemeinsam, auch die Trefferfläche).
+            // Position from the visual clock (score clock + optional note offset - which now
+            // shifts EVERYTHING together, including the hitbox).
             float visualTime = GameManager.VisualTime;
             transform.localPosition = LocalPositionAt(visualTime);
 
-            // KEIN globales Einrotieren: ArcViewers `doRotationAnimation` ist standardmäßig AUS
-            // (nur per Setting/Force-Accuracy). Noten stehen sofort auf ihrer Zieldrehung; nur
-            // Noodle-Noten tragen eine freie Rotation (`_targetRotation`).
-            transform.localRotation = _targetRotation;
+            // NO global rotation animation: ArcViewer's `doRotationAnimation` is OFF by default
+            // (only via setting/force-accuracy). Notes immediately stand at their target rotation; only
+            // Noodle notes carry a free rotation (`_targetRotation`).
+            // Written only when it actually changed: a constant localRotation assignment every
+            // frame dirties the transform for no reason (cost per active note per frame).
+            if (!_rotationApplied)
+            {
+                transform.localRotation = _targetRotation;
+                _rotationApplied = true;
+            }
 
             float z = transform.localPosition.z;
             if (!IsConsumed && z <= GameConfig.NoteMissZ)
@@ -383,24 +407,24 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Position (lokal im Parent) zu einem beliebigen Lied-Zeitpunkt — identisch zur
-        /// Update-Bewegung inklusive Stapel-Parabel und Seiten-Flip.
+        /// Position (local in the parent) at an arbitrary song time - identical to the
+        /// Update movement including stack parabola and side flip.
         /// </summary>
         public Vector3 LocalPositionAt(float songTime)
         {
             float z = GameConfig.JumpZ(HitTime, songTime, _njs);
 
-            // Stapel-Parabel: Vor dem Eintritt in die letzte ReactionTime steht die Note auf
-            // ihrer Start-Höhe; danach gleitet sie in die Zielreihe (bei startY == Ziel-Y
-            // ist das eine Konstante = gerade Flugbahn).
+            // Stack parabola: before entering the last ReactionTime the note stands at
+            // its start height; afterwards it glides into the target row (for startY == target Y
+            // this is a constant = straight flight path).
             float x = _targetBase.x;
             float y = songTime < HitTime - _reactionTime
                 ? _startY
                 : GameConfig.SpawnParabola(_targetBase.y, _startY, _halfJumpDistance, z);
 
-            // Seiten-Flip (nur wenn das Muster ihn vorgibt): Fortschritt 0 = Eintritt in
-            // die Reaktion, 1 = Beat. Im ersten Halb-Fortschritt wechselt die Note von der
-            // Startseite auf ihre eigene und hat dabei den vertikalen Über-/Unter-Bogen.
+            // Side flip (only if the pattern specifies it): progress 0 = entry into
+            // the reaction, 1 = beat. In the first half-progress the note switches from the
+            // start side to its own and has the vertical over/under arc in the process.
             if (!Mathf.Approximately(_flipYHeight, 0f))
             {
                 float progress = (songTime + _reactionTime - HitTime) / _reactionTime;
@@ -416,18 +440,18 @@ namespace BeatSaber
                 }
             }
 
-            // „Feldhöhen"-Versatz (Noten/Minen) jeden Frame addieren: wirkt live, und da
-            // die Note-Transform selbst die Trefferfläche ist, wandert sie automatisch mit.
+            // Add the "field height" offset (notes/mines) every frame: it applies live, and since
+            // the note transform itself is the hitbox, it moves along automatically.
             return new Vector3(x, y + GameConfig.FieldHeightOffsetMeters, z);
         }
 
-        /// <summary>EaseInOut-Quad wie ArcViewer (`Easings.Quad.InOut`) für den Seiten-Flip.</summary>
+        /// <summary>EaseInOut quad like ArcViewer (`Easings.Quad.InOut`) for the side flip.</summary>
         private static float QuadInOut(float x)
         {
             return x < 0.5f ? 2f * x * x : 1f - Mathf.Pow(-2f * x + 2f, 2f) / 2f;
         }
 
-        // ---------- Schnitt ----------
+        // ---------- Cut ----------
 
         public bool TrySlice(
             SaberSide side,
@@ -447,21 +471,21 @@ namespace BeatSaber
                 return true;
             }
 
-            // Farbe/Hand: Rot = linkes Schwert, Blau = rechtes (NoteKind stammt aus _type).
+            // color/hand: red = left saber, blue = right (NoteKind comes from _type).
             bool wrongHand = (Kind == NoteKind.Red) != (side == SaberSide.Left);
 
             bool wrongDirection;
-            float moveAngle = -1f; // nur für die Diagnose (LogHitDiagnostics)
-            // Noten-Lokalsystem: nimmt die Anzeigen-Rotation (Z), die Raum-Gier und die
-            // Raum-Skalierung mit — der Pfeil zeigt dadurch immer nach lokal −Y.
+            float moveAngle = -1f; // only for diagnostics (LogHitDiagnostics)
+            // Note local system: includes the display rotation (Z), the room yaw and the
+            // room scaling - the arrow thus always points along local -Y.
             Vector3 local = transform.InverseTransformDirection(cutVelocity);
-            var v2 = new Vector2(local.x, local.y); // Tiefe ignorieren
+            var v2 = new Vector2(local.x, local.y); // ignore depth
             float speed2 = v2.magnitude;
 
-            // ZWEI getrennte Fälle (statt eines gemeinsamen „falsch"):
-            //  - tooSlow: die Klinge BERÜHRT die Note nur, es ist gar kein Schnitt-Versuch
-            //    (Note bleibt am Leben, läuft ggf. als MISS durch).
-            //  - falsche Richtung: ein ECHTER Hieb am Pfeil vorbei ⇒ sofort Bad Cut.
+            // TWO separate cases (instead of a shared "wrong"):
+            //  - tooSlow: the blade only TOUCHES the note, it is not a cut attempt at all
+            //    (the note stays alive, may pass through as a MISS).
+            //  - wrong direction: a REAL swing past the arrow => immediate bad cut.
             bool tooSlow = speed2 < GameConfig.CutMinSpeed;
             if (tooSlow)
             {
@@ -469,14 +493,14 @@ namespace BeatSaber
             }
             else if (_cutDirection >= 8)
             {
-                // Dot (8/9): Richtung beliebig — nur echte Bewegung verlangt
+                // Dot (8/9): direction arbitrary - only real movement required
                 // (OpenSaberPlus: "ignore angle if is a dot").
                 wrongDirection = false;
                 moveAngle = 0f;
             }
             else
             {
-                moveAngle = Vector2.Angle(v2, Vector2.down); // Pfeilrichtung = lokal −Y
+                moveAngle = Vector2.Angle(v2, Vector2.down); // arrow direction = local -Y
                 wrongDirection = moveAngle > GameConfig.CutAllowedAngle;
             }
 
@@ -485,26 +509,29 @@ namespace BeatSaber
                 Debug.Log($"[Hit] side={side} kind={Kind} dir={_cutDirection} " +
                           $"valid={!(wrongHand || wrongDirection || tooSlow)} wrongHand={wrongHand} " +
                           $"wrongDirection={wrongDirection} angle={moveAngle:0.0} " +
+                          $"limit={GameConfig.CutAllowedAngle:0} " +
                           $"z={transform.localPosition.z:0.00} speed={speed2:0.00}");
             }
 
-            // Reine Berührung (kein Schwung): KEIN Verbrauch — gleiches Verhalten wie die
-            // Referenz, die einen Schnitt erst ab einer Mindest-Klingengeschwindigkeit wertet.
+            // Pure touch (no swing): NO consumption - same behavior as the
+            // reference, which only counts a cut from a minimum blade speed.
             if (tooSlow)
             {
                 if (GameConfig.LogHitDiagnostics)
                     Debug.Log($"[Ignore] side={side} kind={Kind} dir={_cutDirection} " +
                               $"z={transform.localPosition.z:0.00} angle={moveAngle:0.0} " +
-                              $"speed={speed2:0.00} (kein Schwung)");
+                              $"speed={speed2:0.00} (no swing)");
                 return false;
             }
 
-            // ---- Fehlerfall ("Bad Cut"): falsche Farbe/Hand oder falsche Richtung ----
-            // Es gibt KEINEN „Aushol-Schutz" mehr (früher wurde ein falscher Kontakt weit vor
-            // der Treffebene ignoriert). Der erlaubte, dass man eine Note von der FALSCHEN
-            // SEITE anschneidet und sie danach trotzdem noch sauber trifft. Jetzt gilt wie in
-            // der Referenz (SuperSaber `wrongHit` / Beat Saber): ein Hieb in die falsche
-            // Richtung verbraucht die Note sofort als Bad Cut.
+            // ---- Error case ("Bad Cut"): wrong color/hand or wrong direction ----
+            // There is NO "windup protection" anymore (previously a wrong contact far before
+            // the hit plane was ignored). That allowed one to cut into a note from the WRONG
+            // SIDE and still hit it cleanly afterwards. Now, as in
+            // the reference (SuperSaber `wrongHit` / Beat Saber): a swing in the wrong
+            // direction consumes the note immediately as a bad cut.
+            // The note is still SLICED VISUALLY here (DoSlice below): slicing from any side is
+            // intended - only the POINTS require the direction (GameConfig.CutAllowedAngle).
             if (wrongHand || wrongDirection)
             {
                 IsConsumed = true;
@@ -526,20 +553,31 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Zerlegt die Note optisch in zwei Hälften (EzySlice) und lässt sie sichtbar
-        /// auseinanderfliegen. <paramref name="planeNormal"/> ist die Welt-Normale der
-        /// Schnittebene — jede Hälfte fliegt in ihre Richtung (±Normale).
+        /// Splits the note visually into two halves (EzySlice) and lets them visibly
+        /// fly apart. <paramref name="planeNormal"/> is the world normal of the
+        /// cut plane - each half flies in its direction (±normal).
         /// </summary>
         private void DoSlice(Vector3 slicePoint, Vector3 planeNormal, Material crossSection)
         {
-            // Der Pfeil steckt als Sub-Mesh im Noten-Mesh und wird daher automatisch
-            // mitgeschnitten — kein separates Pfeil-Objekt mehr.
+            // Frame budget: over the cap the note is still scored and still bursts sparks,
+            // it just does not spawn the two flying halves this frame.
+            int frame = Time.frameCount;
+            if (frame != _sliceFrame)
+            {
+                _sliceFrame = frame;
+                _sliceCountThisFrame = 0;
+            }
+            if (_sliceCountThisFrame >= MaxVisualSlicesPerFrame) return;
+            _sliceCountThisFrame++;
+
+            // The arrow sits as a sub-mesh in the note mesh and is therefore automatically
+            // sliced along - no separate arrow object anymore.
             SliceVisual(gameObject, transform, slicePoint, planeNormal, crossSection);
         }
 
         /// <summary>
-        /// Zerlegt ein sichtbares Mesh (EzySlice) und lässt beide Hälften auseinanderfliegen.
-        /// <paramref name="placement"/> ist der Transform, auf den die Hälften gesetzt werden.
+        /// Splits a visible mesh (EzySlice) and lets both halves fly apart.
+        /// <paramref name="placement"/> is the transform onto which the halves are placed.
         /// </summary>
         private static void SliceVisual(GameObject target, Transform placement,
             Vector3 slicePoint, Vector3 planeNormal, Material crossSection)
@@ -561,8 +599,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Setzt eine Schnitt-Hälfte exakt auf die WELT-Transform des Ziels (Position, Drehung,
-        /// Welt-Skalierung). Als Root-Objekt ist ihre localScale = Welt-Skalierung.
+        /// Places a cut half exactly on the WORLD transform of the target (position, rotation,
+        /// world scale). As a root object its localScale = world scale.
         /// </summary>
         private static void PlacePieceAt(GameObject piece, Transform source)
         {
@@ -575,21 +613,19 @@ namespace BeatSaber
         {
             if (piece == null) return;
             var rb = piece.AddComponent<Rigidbody>();
-            // Statt eines konvexen MeshColliders (Convex-Hull-Cook läuft synchron auf dem
-            // Main-Thread = Ruckel-Quelle bei schnellen Schnitten) ein billiger BoxCollider.
-            // Für die rein OPTISCHEN Hälften identische Wirkung; die Schnitt-Optik selbst
-            // (die EzySlice-Halbmesshes) bleibt völlig unberührt. Größe = Notenwürfel
-            // (lokal; die Welt-Skalierung steckt bereits in der localScale der Hälfte).
-            var col = piece.AddComponent<BoxCollider>();
-            col.size = Vector3.one * GameConfig.NoteSize;
+            // NO COLLIDER on purpose: the halves are purely visual. A BoxCollider would add
+            // two extra broadphase bodies per hit and buy nothing (notes, walls and sabers
+            // carry no colliders either). Without a collider the Rigidbody still integrates
+            // velocity + gravity, which is all the flying-apart effect needs.
+            rb.useGravity = true;
 
-            // Sichtbares Auseinanderfliegen statt nur „nach unten fallen": Die Hälften sind
-            // eigene WELT-Objekte (die Raum-Skalierung steckt bereits in ihrer Größe), daher
-            // kommt die Raum-Skalierung hier direkt aus der lossyScale der Hälfte mit.
+            // Visible flying apart instead of just "falling down": the halves are
+            // their own WORLD objects (the room scale is already in their size), therefore
+            // the room scale here comes directly from the half's lossyScale.
             float roomScale = Mathf.Max(0.01f, piece.transform.lossyScale.x);
             Vector3 dir = flyDirection.sqrMagnitude > 1e-6f ? flyDirection.normalized : Vector3.up;
             rb.velocity = dir * (GameConfig.SlicePieceSpeed * roomScale);
-            // angularVelocity ist in rad/s (Unity) — SlicePieceSpin ist bereits rad/s.
+            // angularVelocity is in rad/s (Unity) - SlicePieceSpin is already rad/s.
             rb.angularVelocity = new Vector3(
                 UnityEngine.Random.Range(-1f, 1f), UnityEngine.Random.Range(-1f, 1f), UnityEngine.Random.Range(-1f, 1f))
                 * GameConfig.SlicePieceSpin;
@@ -597,42 +633,42 @@ namespace BeatSaber
             Destroy(piece, GameConfig.DestroyDelayTime);
         }
 
-        // Hinweis: Die MITTE-Bewertung liegt jetzt in SaberView.MinBladeCenterDeviation
-        // (nächster XY-Vorbeilauf über das Messfenster) statt in einem einzelnen Frame —
-        // siehe GameManager.ScoreAtCutAsync.
+        // Note: the CENTER evaluation now lies in SaberView.MinBladeCenterDeviation
+        // (closest XY pass over the measurement window) instead of a single frame -
+        // see GameManager.ScoreAtCutAsync.
 
         private void ConsumeFail()
         {
             IsConsumed = true;
             _moving = false;
-            // Der Explosions-Partikelstoß liegt im Bomben-Zweig von TrySlice (vor diesem
-            // Aufruf); hier passiert nur der Combo-Bruch + Rückgabe in den Pool.
+            // The explosion particle burst lies in the bomb branch of TrySlice (before this
+            // call); here only the combo break + return to the pool happens.
             OnComboBreak?.Invoke(this);
             NotePool.Return(this);
         }
 
-        // ---------- Pfeil/Richtung ----------
+        // ---------- Arrow/direction ----------
 
         /// <summary>
-        /// Pfeil-Rotation um Z. Das Pfeil-Mesh zeigt bei 0° NACH UNTEN (−Y). In Unity
-        /// (linkshändig) dreht eine positive Z-Rotation aus Spielersicht GEGEN den
-        /// Uhrzeigersinn (Unity-Doku: +X→+Y ist CCW beim Blick entlang +Z), d. h. rechnerisch
-        /// 0°=unten, 90°=rechts, 180°=oben, 270°=links. Daraus ergeben sich die Diagonalen.
-        /// 0=oben, 1=unten, 2=links, 3=rechts, 4..7 Diagonalen (45°), 8/9=Dot (pfeillos).
+        /// Arrow rotation around Z. At 0° the arrow mesh points DOWN (-Y). In Unity
+        /// (left-handed) a positive Z rotation from the player's view turns COUNTER-
+        /// clockwise (Unity docs: +X->+Y is CCW when looking along +Z), i.e. mathematically
+        /// 0°=down, 90°=right, 180°=up, 270°=left. The diagonals follow from that.
+        /// 0=up, 1=down, 2=left, 3=right, 4..7 diagonals (45°), 8/9=dot (arrowless).
         /// </summary>
         private float TargetRotationZ(int cutDirection)
         {
             return cutDirection switch
             {
-                0 => 180f,  // oben
-                1 => 0f,    // unten
-                2 => 270f,  // links
-                3 => 90f,   // rechts
-                4 => 225f,  // oben-links
-                5 => 135f,  // oben-rechts
-                6 => 315f,  // unten-links
-                7 => 45f,   // unten-rechts
-                _ => 0f,    // 8/9 = Dot (Pfeil wird ausgeblendet)
+                0 => 180f,  // up
+                1 => 0f,    // down
+                2 => 270f,  // left
+                3 => 90f,   // right
+                4 => 225f,  // up-left
+                5 => 135f,  // up-right
+                6 => 315f,  // down-left
+                7 => 45f,   // down-right
+                _ => 0f,    // 8/9 = dot (arrow is hidden)
             };
         }
 

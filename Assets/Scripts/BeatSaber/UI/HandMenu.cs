@@ -3,62 +3,61 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Hand-Menü (am Handgelenk fixiert, folgt der Controller-Bewegung):
-    /// eine Zeilenliste mit Cursor; die ANDERE Hand zeigt mit ihrem Lichtschwert
-    /// (Pointer-Strahl) auf die Tafel. Bestätigt wird mit dem Index-Trigger
-    /// (der seitliche Grip ist für das Easter Egg reserviert).
-    /// Das Menü selbst ist nur Anzeige — die Logik (was Zeilen tun) steckt im GameManager.
-    /// Für lange Listen (Songliste) gibt es ein Scroll-Window; geblättert wird per Joystick.
+    /// Hand menu (fixed to the wrist, follows the controller movement):
+    /// a row list with a cursor; the OTHER hand points at the panel with its lightsaber
+    /// (pointer beam). Confirmation is done with the index trigger
+    /// (the side grip is reserved for the Easter Egg).
+    /// The menu itself is display only - the logic (what rows do) lives in the GameManager.
+    /// For long lists (song list) there is a scroll window; paging is done with the joystick.
     /// </summary>
     public sealed class HandMenu : MonoBehaviour
     {
         public struct Row
         {
             public string Text;
-            public int Id;          // -1 = nicht wählbar
+            public int Id;          // -1 = not selectable
             public bool Selectable;
-            public float Height;    // 0 = Standard-Zeilenhöhe
-            public bool Title;      // Titelzeile (größer, fett)
-            public Color? Background; // z. B. blauer Balken hinter dem aktiven Spieler
-            public int FontSize;    // 0 = Standard (48); kleiner für lange Werte-Zeilen
-            public bool MultiControl; // Bedienkarte mit Feldern (−/+ bzw. ◄/►)
-            public string Value;    // Wert (Bedienkarte mittig bzw. rechtsbündig bei RightValue)
-            public bool Cycle;      // Bedienkarte mit Wechsel-Pfeilen ◄/► statt −/+
-            public bool Button;     // als Schaltfläche hinterlegt (dezent grau, wie die Bedienkarten)
-            public bool RightValue; // Text linksbündig, Value rechtsbündig (z. B. Spieler-Punkte)
-            public bool Card;       // dezente graue Hinterlegung (wie die Bedienkarten)
-            public bool Deletable;  // Songliste: Zeile darf per „X" gelöscht werden (nie das Demo-Lied)
+            public float Height;    // 0 = default row height
+            public bool Title;      // title row (larger, bold)
+            public Color? Background; // e.g. blue bar behind the active player
+            public int FontSize;    // 0 = default (48); smaller for long value rows
+            public bool MultiControl; // control card with fields (-/+ or ◄/►)
+            public string Value;    // value (control card centered or right-aligned with RightValue)
+            public bool Cycle;      // control card with cycle arrows ◄/► instead of -/+
+            public bool Button;     // stored as a button (subtle gray, like the control cards)
+            public bool RightValue; // text left-aligned, value right-aligned (e.g. player scores)
+            public bool Card;       // subtle gray background (like the control cards)
+            public bool Deletable;  // song list: row may be deleted via the "X" (never the demo song)
         }
 
         private const float TitleHeight = 96f;
-        private const float ControlRowHeight = 96f; // zweizeilige Bedienkarte (Label + Wert/Felder)
-        private const int SongListViewport = 7;   // sichtbare Songzeilen im Listen-Untermenü
+        private const float ControlRowHeight = 96f; // two-line control card (label + value/fields)
+        private const int SongListViewport = 7;   // visible song rows in the list submenu
 
-        // Bedienkarte: feste Plätze der Felder links/rechts (Tafel-lokal relativ zur Zeilenmitte)
+        // Control card: fixed positions of the fields left/right (panel-local relative to the row center)
         private const float ControlChipX = 160f;
         private const float ControlChipY = -16f;
         private static readonly Vector2 ControlChipSize = new Vector2(74f, 50f);
 
         public bool Visible { get; private set; }
         public int Cursor { get; private set; }
-        public int SelectableCount { get; private set; }
 
-        /// <summary>Treffer-X des Laserpunkts in der Tafel (lokal, links negativ / rechts positiv).</summary>
+        /// <summary>Hit X of the laser point in the panel (local, left negative / right positive).</summary>
         public float LastPointerX => _lastPointerX;
 
         private Canvas _canvas;
         private RectTransform _panel;
         private Image _cursorHighlight;
-        private Image _controlHighlight;   // Markierung des aktiven Bedienfelds (−/+ bzw. ◄/►)
+        private Image _controlHighlight;   // highlight of the active control field (-/+ or ◄/►)
         private readonly List<GameObject> _rowObjects = new();
         private readonly List<Row> _rows = new();
-        private readonly List<Text> _rowValueTexts = new(); // Wert-Text je Zeile (null = keine Wertanzeige)
+        private readonly List<Text> _rowValueTexts = new(); // value text per row (null = no value display)
 
-        // Modaler Bestätigungs-Dialog (z. B. Spieler löschen): EIGENES Overlay-Canvas, das
-        // MITTIG über der weiterhin sichtbaren Tafel liegt. Der Grund wird nur leicht abgedunkelt.
+        // Modal confirmation dialog (e.g. delete player): its OWN overlay canvas that
+        // lies CENTERED over the still visible panel. The background is only slightly darkened.
         private Transform _confirmRoot;
         private Image _confirmScrim;
         private Image _confirmCard;
@@ -68,7 +67,7 @@ namespace BeatSaber
         private Text _confirmYesText, _confirmNoText;
         private bool _confirmVisible;
         public bool ConfirmVisible => _confirmVisible;
-        /// <summary>0 = Ja, 1 = Nein — zuletzt vom Laser markierte Auswahl im Dialog.</summary>
+        /// <summary>0 = Yes, 1 = No - the selection in the dialog last highlighted by the laser.</summary>
         public int ConfirmChoice { get; private set; } = 1;
         private const float ConfirmW = 660f;
         private const float ConfirmH = 320f;
@@ -76,10 +75,10 @@ namespace BeatSaber
         private static readonly Vector2 ConfirmYesPos = new Vector2(165f, -95f);
         private static readonly Vector2 ConfirmBtnSize = new Vector2(280f, 76f);
 
-        // Layout je (globalem) Zeilen-Index — nur sichtbare Zeilen sind gefüllt.
-        // Bewusst NICHT auf 64 begrenzt: Die Spielerverwaltung ist (anders als die Songliste)
-        // nicht scrollbar; mit vielen Profilen kann sie sonst über die feste Länge laufen.
-        // RefreshGeometry vergrößert die Puffer bei Bedarf.
+        // Layout per (global) row index - only visible rows are filled.
+        // Deliberately NOT limited to 64: player management is (unlike the song list)
+        // not scrollable; with many profiles it could otherwise overflow the fixed length.
+        // RefreshGeometry grows the buffers as needed.
         private float[] _rowCenterY = new float[64];
         private float[] _rowHeights = new float[64];
         private LineRenderer _laser;
@@ -87,25 +86,27 @@ namespace BeatSaber
         private Transform _handAnchor;
         private Camera _cam;
         private float _rowHeight = 72f;
-        private float _lastPointerX;    // lokale Treffer-X (für (−)/(+)-Zeilen)
-        // Laser-Treffer (Tafel-lokal). Wird JEDEN Frame aktualisiert, wenn der Laser die
-        // Tafel trifft. In der Songliste bestimmt er die Zeile unter dem Laser neu — auch
-        // dann, wenn die Liste sich unter dem ruhenden Laser wegbewegt (Joystick-Scroll).
+        private float _lastPointerX;    // local hit X (for (-)/(+) rows)
+        // Laser hit (panel-local). Updated EVERY frame when the laser hits the
+        // panel. In the song list it re-determines the row under the laser - even
+        // when the list moves away under the resting laser (joystick scroll).
         private Vector2 _lastPointerLocal;
         private bool _hasPointerLocal;
 
-        // Laufschrift der Liednamen (nur Songlisten-Untermenü): Nur die Zeile unter dem Laser
-        // läuft durch, damit ein langer Name trotz gekappter Fensterbreite lesbar bleibt.
-        private const float SongTextWidth = 470f;   // sichtbare Textbreite (= Maskenbreite)
-        private const float SongTextClipX = -40f;   // Clip links versetzt -> rechts Platz für das X
-        private const float MarqueeSpeedPx = 70f;   // Laufgeschwindigkeit
+        // Marquee of the song names (only the song list submenu): only the row under the laser
+        // scrolls through, so that a long name remains readable despite the clipped window width.
+        // The text is clipped to the LEFT part of the row (SongTextWidth, shifted left by
+        // SongTextClipX) to leave room at the far right for the per-row delete "X".
+        private const float SongTextWidth = 470f;   // visible text width (= mask width)
+        private const float SongTextClipX = -40f;   // clip container shifted left -> room for the X
+        private const float MarqueeSpeedPx = 70f;   // scroll speed
         private float _marqueeTimer;
 
-        // Lösch-„X" je Liedzeile (nur Songliste): erscheint rechts in der Zeile unter dem Laser.
-        // DUNKELrot, solange nur die Zeile anvisiert ist — HELLrot, sobald der Laser direkt auf
-        // dem X steht. Aus zwei gekreuzten Balken gezeichnet (kein Font-Zeichen nötig).
+        // Per-row delete "X" in the song list shown at the far right of the row under
+        // the laser. DIM/subtle red while only the row is hovered, BRIGHT red as soon as the
+        // laser points straight at the X. Drawn from two crossed bars (no font glyph needed).
         private const float SongDeleteSize = 52f;
-        private const float SongDeleteVisualRadius = 16f; // Balken 41,6 px lang, ±45° -> ±15 px
+        private const float SongDeleteVisualRadius = 16f; // bars are 41.6 px long, ±45° -> ±15 px visual extent
         private const float SongDeleteCenterX = 242f;
         private static readonly Color SongDeleteDim = new Color(0.85f, 0.30f, 0.30f, 0.40f);
         private static readonly Color SongDeleteHot = new Color(1.00f, 0.16f, 0.16f, 1.00f);
@@ -113,8 +114,9 @@ namespace BeatSaber
         private Image _songDeleteBarA, _songDeleteBarB;
         private bool _pointerOnSongDelete;
 
-        /// <summary>True, solange der Laser direkt auf dem Lösch-„X" der anvisierten Liedzeile
-        /// steht. Der GameManager öffnet dann den „Lied löschen?"-Dialog statt das Lied zu wählen.</summary>
+        /// <summary>True while the laser of the menu hand points straight at the delete "X"
+        /// of the hovered song row. The GameManager then opens the "Delete song?" dialog
+        /// instead of selecting the song (see OnMenuAction/HandleMenuInput).</summary>
         public bool PointerOnSongDeleteIcon => _pointerOnSongDelete;
         private sealed class SongTextRef
         {
@@ -125,26 +127,26 @@ namespace BeatSaber
         }
         private readonly List<SongTextRef> _songTextRefs = new();
 
-        // Scroll-Zustand (nur Songlisten-Untermenü)
+        // Scroll state (only the song list submenu)
         private bool _scrollable;
-        // Sichtbare Zeilen des Scroll-Fensters. Wird (falls eine Zielhöhe übergeben wird)
-        // aus der Höhe des Hauptmenüs abgeleitet, damit die Songliste GENAU so hoch ist.
+        // Visible rows of the scroll window. Derived (if a target height is passed)
+        // from the height of the main menu, so that the song list is EXACTLY as tall.
         private int _viewportRows = SongListViewport;
-        private float _targetPanelHeight; // 0 = natürliche Höhe (kein Auffüllen)
-        // Erster an DISPLAY-Position 0 gezeigter Inhalt-Zeilenindex. In der Songliste
-        // zyklisch (modulo Liederzahl) — die Liste hat kein Ende, die Lieder wiederholen sich.
+        private float _targetPanelHeight; // 0 = natural height (no padding)
+        // First content row index shown at DISPLAY position 0. In the song list
+        // cyclic (modulo song count) - the list has no end, the songs repeat.
         private int _scrollOffset;
-        // Zeile unter dem Laser in der Songliste (-1 = keine). Die Songliste hat bewusst
-        // KEINE dauerhafte Auswahl: Nur die gerade anvisierte Zeile wird grün hervorgehoben.
+        // Row under the laser in the song list (-1 = none). The song list deliberately has
+        // NO persistent selection: only the row currently targeted is highlighted in green.
         private int _hoverRow = -1;
 
-        // ---- Position/Ausrichtung der Tafel ----
-        // Die Tafel liegt IMMER über dem Controller; der Abstand zwischen Controller und
-        // Tafel-UNTERKANTE ist fest (etwas Luft dazwischen). Sie schaut zum Headset, ist aber
-        // leicht nach hinten gekippt, und sitzt durch den Vorwärts-Offset weiter weg.
-        private const float MenuBottomClearance = 0.06f; // m Luft zwischen Controller u. Unterkante
-        private const float MenuForwardOffset = 0.10f;   // m weiter weg (+ Blickrichtung)
-        private const float MenuTiltDeg = -10f;           // Neigung: 20° minus 30° = 350° (−10°)
+        // ---- Position/orientation of the panel ----
+        // The panel is ALWAYS above the controller; the distance between the controller and the
+        // panel's BOTTOM EDGE is fixed (a little clearance in between). It faces the headset but is
+        // tilted slightly backward, and sits farther away due to the forward offset.
+        private const float MenuBottomClearance = 0.06f; // m clearance between controller and bottom edge
+        private const float MenuForwardOffset = 0.10f;   // m farther away (+ view direction)
+        private const float MenuTiltDeg = -10f;           // tilt: 20° minus 30° = 350° (-10°)
 
         public void Build(Transform handAnchor, Camera cam)
         {
@@ -179,7 +181,7 @@ namespace BeatSaber
             _cursorHighlight.color = BsUi.CursorColor;
             _cursorHighlight.rectTransform.sizeDelta = new Vector2(560f, _rowHeight - 10f);
 
-            // Markierung des gerade anvisierten Bedienfelds einer Bedienkarte.
+            // Highlight of the control field of a control card currently targeted.
             _controlHighlight = new GameObject("ControlField").AddComponent<Image>();
             _controlHighlight.transform.SetParent(_panel, false);
             _controlHighlight.sprite = BsUi.RoundedSprite();
@@ -188,8 +190,8 @@ namespace BeatSaber
             _controlHighlight.rectTransform.sizeDelta = ControlChipSize + new Vector2(4f, 4f);
             _controlHighlight.enabled = false;
 
-            // Lösch-„X" je Liedzeile (Songliste): Container mit zwei gekreuzten Balken,
-            // unsichtbar bis die Zeile unter dem Laser löschbar ist (RefreshSongDeleteIcon).
+            // Per-row delete "X" (song list): a container with two crossed bars, hidden until
+            // the row under the laser is deletable (see RefreshSongDeleteIcon).
             var delGo = new GameObject("SongDeleteX");
             delGo.transform.SetParent(_panel, false);
             _songDeleteIcon = delGo.AddComponent<RectTransform>();
@@ -201,7 +203,7 @@ namespace BeatSaber
 
             BuildConfirmUi();
 
-            // Zeige-Laser: zeigt von der anderen Hand zur Menü-Tafel
+            // Pointer laser: points from the other hand to the menu panel
             var laserGo = new GameObject("PointerLaser");
             laserGo.transform.SetParent(transform, false);
             _laser = laserGo.AddComponent<LineRenderer>();
@@ -216,7 +218,7 @@ namespace BeatSaber
             _laser.startColor = _laser.endColor = new Color(1f, 1f, 1f, 0.9f);
             _laser.enabled = false;
 
-            // Reticle am Laser-Endpunkt (Standard-MR-Look: Laser + Fadenkreuz)
+            // Reticle at the laser end point (standard MR look: laser + crosshair)
             _reticle = new GameObject("LaserReticle").AddComponent<Image>();
             _reticle.transform.SetParent(_panel, false);
             _reticle.sprite = BsUi.CircleSprite();
@@ -225,7 +227,7 @@ namespace BeatSaber
             _reticle.enabled = false;
         }
 
-        /// <summary>Erzeugt einen Text als Kind (zentriert verankert, feste Größe/Position).</summary>
+        /// <summary>Creates a text as a child (center-anchored, fixed size/position).</summary>
         private static Text MakeText(Transform parent, string text, int fontSize, TextAnchor align,
             Color color, Vector2 size, Vector2 pos)
         {
@@ -260,9 +262,9 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Zentriert die Anker eines UI-Elements (Mittelpunkt = Mitte des ELTERN-Elements,
-        /// Pivot zentral). Damit ist <c>anchoredPosition</c> garantiert relativ zur
-        /// Eltern-Mitte — genau der Raum, den auch der Laser-Treffer prüft.
+        /// Centers the anchors of a UI element (midpoint = center of the PARENT element,
+        /// pivot centered). This guarantees that <c>anchoredPosition</c> is relative to the
+        /// parent center - exactly the space that the laser hit also checks.
         /// </summary>
         private static void CenterAnchors(RectTransform rt)
         {
@@ -270,7 +272,7 @@ namespace BeatSaber
             rt.pivot = new Vector2(0.5f, 0.5f);
         }
 
-        /// <summary>Ein Balken des Lösch-„X" (zwei davon um ±45° gekreuzt).</summary>
+        /// <summary>One bar of the delete "X" (two of them crossed at ±45°).</summary>
         private static Image MakeDeleteBar(Transform parent, float angle)
         {
             var go = new GameObject("Bar");
@@ -313,17 +315,17 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Baut den modalen Bestätigungs-Dialog als EIGENES Overlay-Canvas auf (versteckt).
-        /// Ein eigenes Canvas mit übersteuerndem Sortierschlüssel garantiert, dass der Dialog
-        /// unabhängig von der Panel-Hierarchie SICHTBAR über allem liegt.
+        /// Builds the modal confirmation dialog as its OWN overlay canvas (hidden).
+        /// A separate canvas with an overriding sort key guarantees that the dialog
+        /// lies VISIBLY above everything, independent of the panel hierarchy.
         /// </summary>
         private void BuildConfirmUi()
         {
             var rootGo = new GameObject("ConfirmPopup");
             rootGo.transform.SetParent(transform, false);
 
-            // Eigenes Canvas: erzwingt die Anzeige über der Tafel (Sortierschlüssel).
-            // Das Canvas legt selbst die RectTransform an; danach konfigurieren.
+            // Its own canvas: forces display above the panel (sort key).
+            // The canvas creates the RectTransform itself; configure it afterward.
             var popupCanvas = rootGo.AddComponent<Canvas>();
             popupCanvas.overrideSorting = true;
             popupCanvas.sortingOrder = 100;
@@ -334,7 +336,7 @@ namespace BeatSaber
 
             _confirmRoot = rootGo.transform;
 
-            // Leichte Abdunklung der Tafel (das Fenster darunter bleibt erkennbar).
+            // Slight darkening of the panel (the window underneath remains recognizable).
             var scrimGo = new GameObject("Scrim");
             scrimGo.transform.SetParent(_confirmRoot, false);
             _confirmScrim = scrimGo.AddComponent<Image>();
@@ -343,7 +345,7 @@ namespace BeatSaber
             CenterAnchors(_confirmScrim.rectTransform);
             _confirmScrim.rectTransform.sizeDelta = new Vector2(ConfirmW, ConfirmH);
 
-            // Karte
+            // Card
             _confirmCard = MakeRounded(_confirmRoot, BsUi.PanelColor, new Vector2(ConfirmW, ConfirmH), Vector2.zero);
             var cardOutline = _confirmCard.gameObject.AddComponent<Outline>();
             cardOutline.effectColor = BsUi.PanelEdge;
@@ -354,20 +356,20 @@ namespace BeatSaber
             _confirmDetail = MakeText(_confirmRoot, "", 40, TextAnchor.MiddleCenter, BsUi.LabelColor,
                 new Vector2(ConfirmW - 60f, 56f), new Vector2(0f, 40f));
 
-            // Genau ZWEI Auswahlmöglichkeiten: grünes „Nein" (sicher) und rotes „Ja" (löschen).
-            _confirmNoBg = CreateButton(_confirmRoot, "Nein", ConfirmNoPos, ConfirmBtnSize,
+            // Exactly TWO options: green "No" (safe) and red "Yes" (delete).
+            _confirmNoBg = CreateButton(_confirmRoot, "No", ConfirmNoPos, ConfirmBtnSize,
                 new Color(0.2f, 0.85f, 0.4f, 0.22f), out _confirmNoText);
-            _confirmYesBg = CreateButton(_confirmRoot, "Ja", ConfirmYesPos, ConfirmBtnSize,
+            _confirmYesBg = CreateButton(_confirmRoot, "Yes", ConfirmYesPos, ConfirmBtnSize,
                 new Color(0.9f, 0.3f, 0.3f, 0.22f), out _confirmYesText);
 
             rootGo.SetActive(false);
         }
 
-        /// <summary>Zeigt den modalen Bestätigungs-Dialog mittig über der Tafel.</summary>
+        /// <summary>Shows the modal confirmation dialog centered over the panel.</summary>
         public void ShowConfirm(string title, string detail = null)
         {
             _confirmVisible = true;
-            ConfirmChoice = 1; // Standard: Nein (sicher)
+            ConfirmChoice = 1; // default: No (safe)
             if (_confirmTitle != null) _confirmTitle.text = title;
             if (_confirmDetail != null)
             {
@@ -378,18 +380,18 @@ namespace BeatSaber
             {
                 if (_confirmScrim != null)
                     _confirmScrim.rectTransform.sizeDelta = _panel.sizeDelta + new Vector2(60f, 60f);
-                PlaceConfirmOverPanel(); // sofort mittig über der Tafel (nicht erst im LateUpdate)
+                PlaceConfirmOverPanel(); // immediately centered over the panel (not only in LateUpdate)
                 _confirmRoot.gameObject.SetActive(true);
                 _confirmRoot.SetAsLastSibling();
             }
             if (_cursorHighlight != null) _cursorHighlight.enabled = false;
             if (_controlHighlight != null) _controlHighlight.enabled = false;
-            RefreshSongDeleteIcon(); // das Lösch-„X" hinter dem Dialog ausblenden
+            RefreshSongDeleteIcon();
             UpdateConfirmVisual();
-            Debug.Log($"[BeatSaber] HandMenu.ShowConfirm '{title}' visible={_confirmVisible} root={_confirmRoot != null}.");
+            Debug.Log($"[QuestSaber] HandMenu.ShowConfirm '{title}' visible={_confirmVisible} root={_confirmRoot != null}.");
         }
 
-        /// <summary>Positioniert den Dialog in die Mitte der Tafel (Weltposition).</summary>
+        /// <summary>Positions the dialog in the center of the panel (world position).</summary>
         private void PlaceConfirmOverPanel()
         {
             if (_confirmRoot == null || _panel == null) return;
@@ -398,34 +400,34 @@ namespace BeatSaber
             _confirmRoot.rotation = transform.rotation;
         }
 
-        /// <summary>Versteckt den Bestätigungs-Dialog (Tafel darunter wird wieder bedienbar).</summary>
+        /// <summary>Hides the confirmation dialog (the panel underneath becomes usable again).</summary>
         public void HideConfirm()
         {
             _confirmVisible = false;
             if (_confirmRoot != null) _confirmRoot.gameObject.SetActive(false);
-            RefreshCursorPosition(); // Zeilen-Markierung wieder aufnehmen
+            RefreshCursorPosition(); // resume the row highlight
             UpdateControlHighlight();
         }
 
         /// <summary>
-        /// Pfadfinder für den Dialog: markiert die Auswahl unter dem Laser. Geprüft wird an
-        /// den TATSÄCHLICH gezeichneten Buttons (Weltposition -> Tafel-Lokal), damit Anzeige
-        /// und Trefferprüfung nie auseinanderlaufen können.
+        /// Hit finder for the dialog: highlights the selection under the laser. Checked against
+        /// the ACTUALLY drawn buttons (world position -> panel-local), so that display
+        /// and hit testing can never diverge.
         /// </summary>
         private void UpdateConfirmPointer(Vector2 local)
         {
             if (!_confirmVisible || _confirmYesBg == null || _confirmNoBg == null) return;
-            if (IsPointerOn(local, _confirmYesBg)) ConfirmChoice = 0;                 // Ja
-            else if (IsPointerOn(local, _confirmNoBg)) ConfirmChoice = 1;             // Nein
-            UpdateConfirmVisual(); // Bestätigt bleibt die zuletzt getroffene Auswahl
+            if (IsPointerOn(local, _confirmYesBg)) ConfirmChoice = 0;                 // Yes
+            else if (IsPointerOn(local, _confirmNoBg)) ConfirmChoice = 1;             // No
+            UpdateConfirmVisual(); // On confirm the last selection hit remains
         }
 
-        /// <summary>True, wenn der Laser-Punkt (Tafel-Lokal) über dem Button-Rect liegt.</summary>
+        /// <summary>True if the laser point (panel-local) lies over the button rect.</summary>
         private bool IsPointerOn(Vector2 local, Image button)
         {
             if (button == null) return false;
-            // Beide Elemente hängen unter derselben Tafel mit identischer Skalierung —
-            // die Rect-Größe in eigenen Einheiten entspricht daher Tafel-Lokal-Einheiten.
+            // Both elements hang under the same panel with identical scaling -
+            // the rect size in their own units therefore corresponds to panel-local units.
             Vector3 center = _panel.InverseTransformPoint(button.rectTransform.position);
             Vector2 half = button.rectTransform.rect.size * 0.5f;
             return Mathf.Abs(local.x - center.x) <= half.x
@@ -435,7 +437,7 @@ namespace BeatSaber
         private void UpdateConfirmVisual()
         {
             if (_confirmYesBg == null || _confirmNoBg == null) return;
-            // „Ja" ist rot (Löschen), „Nein" ist grün (sicher) — jeweils hell hervorgehoben.
+            // "Yes" is red (delete), "No" is green (safe) - each brightly highlighted.
             _confirmYesBg.color = ConfirmChoice == 0 ? new Color(0.95f, 0.35f, 0.35f, 0.95f)
                                                      : new Color(0.9f, 0.3f, 0.3f, 0.22f);
             _confirmNoBg.color = ConfirmChoice == 1 ? new Color(0.2f, 0.95f, 0.45f, 0.95f)
@@ -445,11 +447,11 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Zeilenliste anzeigen. Bei scrollable=true wird die Liste als ENDLOSES, zyklisches
-        /// Fenster aus SongListViewport Zeilen gezeichnet (die Lieder wiederholen sich); es
-        /// gibt KEINE dauerhafte Auswahl, nur die Zeile unter dem Laser wird hervorgehoben.
-        /// `scrollToRow` (z. B. das aktuelle Lied) zentriert nur das Fenster, wählt aber nichts an.
-        /// Geblättert wird ausschließlich per Joystick (ScrollList).
+        /// Show the row list. With scrollable=true the list is drawn as an ENDLESS, cyclic
+        /// window of SongListViewport rows (the songs repeat); there
+        /// is NO persistent selection, only the row under the laser is highlighted.
+        /// `scrollToRow` (e.g. the current song) only centers the window but selects nothing.
+        /// Paging is done exclusively with the joystick (ScrollList).
         /// </summary>
         public void Show(List<Row> rows, bool scrollable = false, int scrollToRow = -1,
             float targetPanelHeight = 0f)
@@ -461,9 +463,9 @@ namespace BeatSaber
             _pointerOnSongDelete = false;
             _targetPanelHeight = scrollable ? targetPanelHeight : 0f;
 
-            // Schneller Pfad: Ist die Zeilenstruktur identisch (nur Werte haben sich geändert,
-            // z. B. „Skalierung ±" oder Spielerpunkte), werden NUR die Wert-Texte gesetzt —
-            // kein Zerstören/Neuerzeugen aller Zeilen. Das war der Ruckler bei jedem Klick.
+            // Fast path: if the row structure is identical (only values have changed,
+            // e.g. "scale ±" or player scores), ONLY the value texts are set -
+            // no destroying/recreating of all rows. That was the stutter on every click.
             if (!scrollable && TryUpdateValuesInPlace(rows))
             {
                 _canvas.enabled = true;
@@ -479,23 +481,20 @@ namespace BeatSaber
             _rows.Clear();
             _rows.AddRange(rows);
 
-            SelectableCount = 0;
-            foreach (var r in _rows) if (r.Selectable) SelectableCount++;
-
             _scrollable = scrollable;
             if (_scrollable)
             {
-                // Sichtbare Zeilen: Standard-Viewport oder – bei übergebener Zielhöhe – so
-                // viele Zeilen, wie in diese Höhe passen (damit die Songliste GENAU so hoch
-                // wie das Hauptmenü ist und mehr Lieder zeigt).
+                // Visible rows: standard viewport or - if a target height is passed - as
+                // many rows as fit into that height (so that the song list is EXACTLY as tall
+                // as the main menu and shows more songs).
                 _viewportRows = SongListViewport;
                 if (_targetPanelHeight > 0f)
                 {
                     int fit = Mathf.FloorToInt((_targetPanelHeight - 16f) / _rowHeight);
                     _viewportRows = Mathf.Max(1, fit);
                 }
-                // Songliste: Fenster auf das übergebene Lied zentrieren. Das aktuelle Lied ist
-                // dabei nur per Hintergrund hervorgehoben, NICHT angewählt (kein Cursor darauf).
+                // Song list: center the window on the passed song. The current song is
+                // only highlighted via the background, NOT selected (no cursor on it).
                 _scrollOffset = _rows.Count > 0 && scrollToRow >= 0
                     ? Mod(scrollToRow - _viewportRows / 2, _rows.Count)
                     : 0;
@@ -509,8 +508,8 @@ namespace BeatSaber
             RefreshGeometry();
             _canvas.enabled = true;
             Visible = true;
-            // Laser erst nach dem ersten Pointer-Abgleich zeigen (er trifft die Tafel nur,
-            // solange die Hand dorthin zeigt) — nie mit alter Position aufblitzen lassen.
+            // Show the laser only after the first pointer match (it hits the panel only
+            // while the hand points there) - never let it flash with an old position.
             if (_laser != null)
             {
                 _laser.gameObject.SetActive(true);
@@ -528,7 +527,7 @@ namespace BeatSaber
                 if (a.Id != b.Id || a.Selectable != b.Selectable || a.MultiControl != b.MultiControl
                     || a.RightValue != b.RightValue || a.Button != b.Button || a.Title != b.Title
                     || a.Card != b.Card || a.FontSize != b.FontSize || a.Cycle != b.Cycle
-                    || a.Deletable != b.Deletable
+                    || a.Deletable != b.Deletable || a.Height != b.Height
                     || a.Text != b.Text || a.Background != b.Background)
                     return false;
             }
@@ -560,10 +559,10 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Harte Sicherung: Der Laser-Strahl (und das Fadenkreuz) existieren AUSSCHLIESSLICH,
-        /// solange das Menü offen ist. Der LineRenderer liegt NICHT im Canvas, blendet also
-        /// nicht automatisch über <c>_canvas.enabled</c> mit — hier wird sein Zustand deshalb
-        /// jedes Frame erzwungen.
+        /// Hard safeguard: the laser beam (and the crosshair) exist EXCLUSIVELY
+        /// while the menu is open. The LineRenderer does NOT lie in the canvas, so it does
+        /// not fade automatically with <c>_canvas.enabled</c> - therefore its state is forced
+        /// every frame here.
         /// </summary>
         private void Update()
         {
@@ -578,9 +577,9 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Laufschrift der Liednamen: Nur die Zeile unter dem Laser läuft durch, sobald der
-        /// Name breiter ist als die Zeile. Kurz stehen → nach links durchlaufen → kurz stehen.
-        /// Alle anderen Zeilen stehen wieder auf Position 0.
+        /// Marquee of the song names: only the row under the laser scrolls through as soon as the
+        /// name is wider than the row. Hold briefly -> scroll through to the left -> hold briefly.
+        /// All other rows return to position 0.
         /// </summary>
         private void UpdateMarquee()
         {
@@ -598,7 +597,7 @@ namespace BeatSaber
                 float x = 0f;
                 if (r.Index == _hoverRow && r.Overflow > 1f)
                 {
-                    const float hold = 0.7f; // Halt am Anfang/Ende (s)
+                    const float hold = 0.7f; // hold at the start/end (s)
                     float scrollTime = r.Overflow / MarqueeSpeedPx;
                     float cycle = hold + scrollTime + hold;
                     float tau = _marqueeTimer % cycle;
@@ -623,7 +622,7 @@ namespace BeatSaber
             return true;
         }
 
-        /// <summary>Id der aktuell anvisierten Zeile (Songliste: Zeile unter dem Laser; -1 = keine).</summary>
+        /// <summary>Id of the currently targeted row (song list: row under the laser; -1 = none).</summary>
         public int CurrentRowId()
         {
             if (_scrollable)
@@ -642,7 +641,7 @@ namespace BeatSaber
 
         private static int Mod(int a, int n) => ((a % n) + n) % n;
 
-        /// <summary>Index der aktuell angewählten Zeile (oder -1).</summary>
+        /// <summary>Index of the currently selected row (or -1).</summary>
         private int CurrentRowIndex()
         {
             int selectableSeen = 0;
@@ -656,8 +655,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Markiert bei Bedienkarten zusätzlich das gerade anvisierte Bedienfeld (links = −/◄,
-        /// rechts = +/►) über der Zeilen-Markierung.
+        /// For control cards, additionally highlights the control field currently targeted (left = -/◄,
+        /// right = +/►) above the row highlight.
         /// </summary>
         private void UpdateControlHighlight()
         {
@@ -680,28 +679,28 @@ namespace BeatSaber
             _controlHighlight.enabled = true;
         }
 
-        /// <summary>Zeilenhöhe einer Zeile nach ihrer Art (auch extern nutzbar, z. B. um die
-        /// Gesamthöhe des Hauptmenüs zu berechnen und die Songliste darauf aufzufüllen).</summary>
+        /// <summary>Row height of a row by its kind (also usable externally, e.g. to
+        /// calculate the total height of the main menu and pad the song list to it).</summary>
         public static float HeightOf(Row r)
         {
             if (r.Height > 0f) return r.Height;
             if (r.MultiControl) return ControlRowHeight;
             if (r.Button) return 84f;
-            return r.Title ? TitleHeight : 72f; // 72 = Standard-Zeilenhöhe (_rowHeight)
+            return r.Title ? TitleHeight : 72f; // 72 = default row height (_rowHeight)
         }
 
         private float RowHeightFor(int index) => HeightOf(_rows[index]);
 
         private void RefreshGeometry()
         {
-            // Alte Zeilen-Objekte (inkl. Kinder) entfernen.
+            // Remove old row objects (including children).
             foreach (var o in _rowObjects) if (o != null) Destroy(o);
             _rowObjects.Clear();
             _songTextRefs.Clear();
             _rowValueTexts.Clear();
             for (int i = 0; i < _rows.Count; i++) _rowValueTexts.Add(null);
-            // Puffer an die Zeilenzahl anpassen (nicht-scrollbare Listen wie die
-            // Spielerverwaltung können beliebig viele Zeilen haben — kein Indexfehler).
+            // Adapt the buffers to the row count (non-scrollable lists like
+            // player management can have arbitrarily many rows - no index error).
             if (_rowCenterY.Length < _rows.Count)
             {
                 int n = Mathf.Max(_rows.Count, 64);
@@ -714,8 +713,8 @@ namespace BeatSaber
                 _rowHeights[i] = 0f;
             }
 
-            // Sichtbare Zeilen: Songliste = zyklisches Fenster der Länge `_viewportRows`
-            // (Display-Position p -> Inhalt (offset + p) modulo Liederzahl).
+            // Visible rows: song list = cyclic window of length `_viewportRows`
+            // (display position p -> content (offset + p) modulo song count).
             var visible = new List<int>();
             if (_scrollable && _rows.Count > 0)
             {
@@ -727,19 +726,19 @@ namespace BeatSaber
                 for (int i = 0; i < _rows.Count; i++) visible.Add(i);
             }
 
-            // Panel-Höhe vorab berechnen: Oberkante liegt am Anker (kein Leerraum oben).
+            // Precompute the panel height: the top edge lies at the anchor (no empty space at the top).
             float totalH = 0f;
             foreach (int i in visible) totalH += RowHeightFor(i);
-            // Zielhöhe (z. B. Höhe des Hauptmenüs): restlichen Platz gleichmäßig oben/unten
-            // als Rand verteilen, damit die Tafel GENAU diese Höhe hat.
+            // Target height (e.g. height of the main menu): distribute the remaining space evenly
+            // top/bottom as margin, so that the panel is EXACTLY this tall.
             float extra = 0f;
             if (_scrollable && _targetPanelHeight > 0f)
             {
                 float natural = totalH + 16f;
                 if (natural < _targetPanelHeight) extra = _targetPanelHeight - natural;
             }
-            float half = (totalH + 16f + extra) * 0.5f; // +8 Rand oben, +8 unten (+ evtl. Auffüllung)
-            float y = -8f - extra * 0.5f; // Oberkante der ersten Zeile
+            float half = (totalH + 16f + extra) * 0.5f; // +8 margin top, +8 bottom (+ possible padding)
+            float y = -8f - extra * 0.5f; // top edge of the first row
 
             foreach (int i in visible)
             {
@@ -748,8 +747,8 @@ namespace BeatSaber
                 float centerY = y - h * 0.5f;
                 _rowCenterY[i] = centerY;
                 _rowHeights[i] = h;
-                // Panel-Pivot liegt oben (0.5/1): Kinder um half versetzen,
-                // damit ihre Weltposition exakt centerY bleibt (Layout-Umrechnung).
+                // Panel pivot is at the top (0.5/1): offset children by half,
+                // so that their world position stays exactly centerY (layout conversion).
                 Vector2 childPos = new Vector2(0f, centerY + half);
 
                 var rowGo = new GameObject("Row" + i);
@@ -760,22 +759,22 @@ namespace BeatSaber
                 rt.anchoredPosition = childPos;
                 _rowObjects.Add(rowGo);
 
-                // Optionaler Zeilen-Hintergrund (z. B. blauer Balken für den aktiven Spieler)
+                // Optional row background (e.g. blue bar for the active player)
                 if (_rows[i].Background.HasValue)
                     MakeRounded(rowGo.transform, _rows[i].Background.Value, new Vector2(556f, h - 4f), Vector2.zero);
 
                 if (_rows[i].MultiControl) _rowValueTexts[i] = BuildControlRow(rowGo.transform, _rows[i], h);
                 else if (_rows[i].Button) BuildButtonRow(rowGo.transform, _rows[i], h);
                 else if (_rows[i].RightValue) _rowValueTexts[i] = BuildRightValueRow(rowGo.transform, _rows[i], h);
-                else if (_scrollable) BuildSongRow(rowGo, i, h); // beschnitten + Laufschrift
+                else if (_scrollable) BuildSongRow(rowGo, i, h); // clipped + marquee
                 else BuildTextRow(rowGo.transform, _rows[i], isTitle, h);
 
                 y -= h;
             }
 
             _panel.sizeDelta = new Vector2(580f, totalH + 16f + extra);
-            _panel.pivot = new Vector2(0.5f, 1f); // Oberkante am Anker -> keine leere Fläche oben
-            // Cursor zuletzt (halbtransparent, bleibt lesbar), Bedienfeld-Markierung darüber.
+            _panel.pivot = new Vector2(0.5f, 1f); // top edge at the anchor -> no empty area at the top
+            // Cursor last (semi-transparent, stays readable), control field highlight above it.
             if (_cursorHighlight != null) _cursorHighlight.transform.SetAsLastSibling();
             if (_controlHighlight != null) _controlHighlight.transform.SetAsLastSibling();
             if (_songDeleteIcon != null) _songDeleteIcon.SetAsLastSibling();
@@ -783,7 +782,7 @@ namespace BeatSaber
             UpdateControlHighlight();
         }
 
-        /// <summary>Normale Textzeile (auch Titel).</summary>
+        /// <summary>Normal text row (also title).</summary>
         private void BuildTextRow(Transform row, Row r, bool isTitle, float h)
         {
             if (isTitle)
@@ -798,8 +797,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Schaltfläche: dezente graue Hinterlegung wie bei den Bedienkarten (Audio-Offset),
-        /// damit die Zeile schon VOR dem Hover als Schaltfläche lesbar ist, ohne aufzufallen.
+        /// Button: subtle gray background like the control cards (audio offset),
+        /// so that the row is already readable as a button BEFORE hovering, without standing out.
         /// </summary>
         private void BuildButtonRow(Transform row, Row r, float h)
         {
@@ -813,8 +812,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Name linksbündig, Wert (z. B. Punkte oder Ein/Aus-Status) rechtsbündig.
-        /// Mit <see cref="Row.Card"/> zusätzlich dezent grau hinterlegt.
+        /// Name left-aligned, value (e.g. score or on/off status) right-aligned.
+        /// With <see cref="Row.Card"/> additionally given a subtle gray background.
         /// </summary>
         private Text BuildRightValueRow(Transform row, Row r, float h)
         {
@@ -829,22 +828,21 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Liedzeile der Songliste: Text wird auf den LINKEN Zeilenteil beschnitten
-        /// (RectMask2D auf einem nach links versetzten Kind), damit lange Namen weder über
-        /// den Fensterrand laufen NOCH das Lösch-„X" ganz rechts erreichen. Läuft bei Bedarf
-        /// als Laufschrift durch (siehe <see cref="UpdateMarquee"/>).
+        /// Song row of the song list: the text is clipped to the LEFT part of the row
+        /// (RectMask2D on a left-shifted child) so that long names do not run over the window
+        /// edge AND do not reach the delete "X" at the far right. Scrolls through as a
+        /// marquee if needed (see <see cref="UpdateMarquee"/>).
         /// </summary>
         private void BuildSongRow(GameObject rowGo, int contentIndex, float h)
         {
-            // Clip-Container (Maske) nach links versetzt -> der rechte Zeilenteil bleibt
-            // für das Lösch-„X" frei.
+            // Clip container (mask) shifted left -> the right part of the row stays free for the X.
             var clipGo = new GameObject("Clip");
             clipGo.transform.SetParent(rowGo.transform, false);
             var clipRt = clipGo.AddComponent<RectTransform>();
             CenterAnchors(clipRt);
             clipRt.sizeDelta = new Vector2(SongTextWidth, h);
             clipRt.anchoredPosition = new Vector2(SongTextClipX, 0f);
-            clipGo.AddComponent<RectMask2D>(); // schneidet überlaufende Namen am Clip-Rand ab
+            clipGo.AddComponent<RectMask2D>(); // clips overflowing names at the clip edge
 
             var t = MakeText(clipGo.transform, _rows[contentIndex].Text,
                 _rows[contentIndex].FontSize > 0 ? _rows[contentIndex].FontSize : 48,
@@ -856,13 +854,13 @@ namespace BeatSaber
         private static Color RowTextColor(Row r, bool isTitle)
         {
             if (r.Selectable && !isTitle && !string.IsNullOrEmpty(r.Text) && r.Text.Contains("★"))
-                return new Color(1f, 0.9f, 0.4f); // Top-Scorer in Gold
+                return new Color(1f, 0.9f, 0.4f); // top scorer in gold
             return r.Selectable ? Color.white : new Color(0.68f, 0.70f, 0.78f);
         }
 
         /// <summary>
-        /// Bedienkarte: Name MITTIG, darunter links/rechts je ein sichtbares Bedienfeld
-        /// (−/◄ bzw. +/►) und der aktuelle Wert mittig.
+        /// Control card: name CENTERED, below it a visible control field left/right each
+        /// (-/◄ or +/►) and the current value centered.
         /// </summary>
         private Text BuildControlRow(Transform row, Row r, float h)
         {
@@ -897,8 +895,8 @@ namespace BeatSaber
                 return;
             }
 
-            // Songliste: KEINE dauerhafte Auswahl. Nur die Zeile unter dem Laser wird grün
-            // hervorgehoben; zeigt der Laser auf kein Lied, ist auch keine Zeile markiert.
+            // Song list: NO persistent selection. Only the row under the laser is
+            // highlighted in green; if the laser points at no song, no row is marked either.
             if (_scrollable)
             {
                 bool show = !_confirmVisible && _hoverRow >= 0
@@ -911,12 +909,12 @@ namespace BeatSaber
                     _cursorHighlight.rectTransform.anchoredPosition =
                         new Vector2(0f, _rowCenterY[_hoverRow] + _panel.sizeDelta.y * 0.5f);
                 }
-                RefreshSongDeleteIcon(); // „X" an die Zeile unter dem Laser setzen
+                RefreshSongDeleteIcon();
                 return;
             }
 
             _cursorHighlight.enabled = !_confirmVisible;
-            RefreshSongDeleteIcon(); // keine Liedliste -> „X" ausblenden
+            RefreshSongDeleteIcon(); // not a song list -> hides the X
             int selectableSeen = 0;
             for (int i = 0; i < _rows.Count; i++)
             {
@@ -935,23 +933,23 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Bewegt das Songlisten-Fenster um `dir` Einträge, ZYKLISCH (kein Ende; die Lieder
-        /// wiederholen sich). Danach wird die Zeile unter dem (ruhenden) Laser neu bestimmt.
+        /// Moves the song list window by `dir` entries, CYCLICALLY (no end; the songs
+        /// repeat). Afterward the row under the (resting) laser is re-determined.
         /// </summary>
         private void ScrollBy(int dir)
         {
             if (!_scrollable || _rows.Count <= 1 || dir == 0) return;
             _scrollOffset = Mod(_scrollOffset + dir, _rows.Count);
-            _marqueeTimer = 0f; // Laufschrift nach dem Blättern neu starten
+            _marqueeTimer = 0f; // restart the marquee after paging
             RefreshGeometry();
             if (_hasPointerLocal) RowHitScan(_lastPointerLocal);
             else if (_hoverRow != -1) { _hoverRow = -1; RefreshCursorPosition(); }
         }
 
         /// <summary>
-        /// Zeige-Laser: Strahl von der anderen Hand auf die Menü-Tafel werfen; ein Treffer
-        /// bewegt den Cursor direkt zur gezeigten Zeile ("Über-Zeigen"-Navigation).
-        /// Wird jeden Frame vom GameManager gerufen, solange das Menü offen ist.
+        /// Pointer laser: cast a beam from the other hand onto the menu panel; a hit
+        /// moves the cursor directly to the indicated row ("point-to-navigate" navigation).
+        /// Called every frame by the GameManager while the menu is open.
         /// </summary>
         public void UpdatePointer(Vector3 origin, Vector3 direction)
         {
@@ -967,8 +965,8 @@ namespace BeatSaber
             Vector3 end = origin + dirN * 2f;
             var ray = new Ray(origin, dirN);
 
-            // Strahl erst zeigen, wenn er die Tafel wirklich trifft (Referenz: SuperSaber
-            // cursor-laser) — kein dauerhaft ins Leere zeigender Beam.
+            // Show the beam only when it really hits the panel (reference: SuperSaber
+            // cursor-laser) - no beam permanently pointing into the void.
             bool laserOn = false;
 
             var plane = new Plane(transform.forward, transform.position);
@@ -977,14 +975,14 @@ namespace BeatSaber
                 Vector3 hit = ray.GetPoint(enter);
                 Vector3 local = _panel.InverseTransformPoint(hit);
 
-                // Panel reicht vom Anker (0) nach unten (-sizeDelta.y). Der Treffbereich folgt.
+                // Panel extends from the anchor (0) downward (-sizeDelta.y). The hit area follows.
                 bool inPanel = Mathf.Abs(local.x) <= 340f
                                && local.y <= 8f
                                && local.y >= -_panel.sizeDelta.y;
                 if (inPanel)
                 {
                     laserOn = true;
-                    _lastPointerX = local.x; // für (−)/(+)-Zeilen: links = Minus, rechts = Plus
+                    _lastPointerX = local.x; // for (-)/(+) rows: left = minus, right = plus
                     _lastPointerLocal = local;
                     _hasPointerLocal = true;
                     end = hit;
@@ -996,15 +994,14 @@ namespace BeatSaber
 
                     if (_confirmVisible)
                     {
-                        // Modaler Dialog: nur Ja/Nein markieren; das Menü dahinter ist eingefroren.
+                        // Modal dialog: highlight only Yes/No; the menu behind it is frozen.
                         _pointerOnSongDelete = false;
                         UpdateConfirmPointer(local);
                     }
                     else
                     {
-                        // Songliste: Zeile unter dem Laser bestimmen (KEINE dauerhafte Auswahl).
-                        // Andere Menüs: Auswahl-Cursor auf die Zeile setzen. Steht der Laser
-                        // direkt auf dem Lösch-„X", wird dieses hell hervorgehoben.
+                        // Song list: determine the row under the laser (NO persistent selection).
+                        // Other menus: set the selection cursor to the row.
                         RowHitScan(local);
                         _pointerOnSongDelete = HitSongDeleteIcon(local);
                         UpdateControlHighlight();
@@ -1036,8 +1033,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Laser nur zeigen, wenn er die Menü-Tafel wirklich trifft — und nur bei offenem
-        /// Menü (Referenz: SuperSaber `cursor-laser.js`).
+        /// Show the laser only when it really hits the menu panel - and only with the
+        /// menu open (reference: SuperSaber `cursor-laser.js`).
         /// </summary>
         private void SetLaserVisible(bool on)
         {
@@ -1048,8 +1045,8 @@ namespace BeatSaber
         }
 
         /// <summary>
-        /// Songliste: Zeile unter dem Laser bestimmen (keine dauerhafte Auswahl). Andere
-        /// Menüs: Auswahl-Cursor auf die Zeile unter dem Laser setzen.
+        /// Song list: determine the row under the laser (no persistent selection). Other
+        /// menus: set the selection cursor to the row under the laser.
         /// </summary>
         private void RowHitScan(Vector2 local)
         {
@@ -1059,7 +1056,7 @@ namespace BeatSaber
                 if (hover != _hoverRow)
                 {
                     _hoverRow = hover;
-                    _marqueeTimer = 0f; // Laufschrift neu starten
+                    _marqueeTimer = 0f; // restart the marquee
                     RefreshCursorPosition();
                 }
                 return;
@@ -1083,7 +1080,7 @@ namespace BeatSaber
             }
         }
 
-        /// <summary>Inhalt-Zeilenindex unter dem Laser in der Songliste (zyklisches Fenster), sonst -1.</summary>
+        /// <summary>Content row index under the laser in the song list (cyclic window), otherwise -1.</summary>
         private int HitRowAt(Vector2 local)
         {
             if (_rows.Count == 0) return -1;
@@ -1100,27 +1097,23 @@ namespace BeatSaber
             return -1;
         }
 
-        /// <summary>Songliste: grüne Hover-Markierung entfernen (Laser zeigt auf kein Lied).</summary>
+        /// <summary>Song list: remove the green hover highlight (laser points at no song).</summary>
         private void ClearHover()
         {
-            _pointerOnSongDelete = false;
             if (_scrollable && _hoverRow != -1)
             {
                 _hoverRow = -1;
                 _marqueeTimer = 0f;
+                _pointerOnSongDelete = false;
                 RefreshCursorPosition();
-            }
-            else
-            {
-                RefreshSongDeleteIcon(); // „X" ausblenden (Laser verlässt die Tafel/Zeile)
             }
         }
 
         /// <summary>
-        /// Songliste: setzt das Lösch-„X" an den rechten Rand der Zeile unter dem Laser
-        /// (nur bei löschbaren Zeilen) und färbt es DUNKEL/HELLrot, je nachdem ob der Laser
-        /// direkt darauf steht. Ausgeblendet, solange der Bestätigungs-Dialog offen ist oder
-        /// keine löschbare Zeile anvisiert wird.
+        /// Song list: places the delete "X" at the far right of the row under the laser (shown
+        /// only for deletable rows) and colors it DIM / BRIGHT red depending on whether the
+        /// laser points straight at it. Hidden while the confirmation dialog is open or when
+        /// no deletable row is hovered.
         /// </summary>
         private void RefreshSongDeleteIcon()
         {
@@ -1137,17 +1130,16 @@ namespace BeatSaber
             if (_songDeleteBarB != null) _songDeleteBarB.color = c;
         }
 
-        /// <summary>True, wenn der Laser-Punkt (Tafel-Lokal) auf dem Lösch-„X" der anvisierten
-        /// Liedzeile liegt (gleiche Geometrie wie das gezeichnete Symbol — Anzeige und Treffer
-        /// laufen nie auseinander).</summary>
+        /// <summary>True if the laser point (panel-local) lies on the delete "X" of the
+        /// hovered song row (same geometry as the drawn icon -> display and hit never diverge).</summary>
         private bool HitSongDeleteIcon(Vector2 local)
         {
             if (!_scrollable || _confirmVisible || _hoverRow < 0 || _hoverRow >= _rows.Count
                 || !_rows[_hoverRow].Deletable
                 || _hoverRow >= _rowHeights.Length || _rowHeights[_hoverRow] <= 0f) return false;
-            // Das Symbol wird bei anchoredPosition.y = rowCenterY + panelH/2 gezeichnet, also
-            // auf Tafel-Lokal-y = rowCenterY (vom oberen Pivot gemessen) — genau `local.y`.
-            // Die Balken reichen ~±15 px über die Mitte hinaus (41,6 px bei 45°).
+            // The icon is DRAWN at anchoredPosition.y = rowCenterY + panelH/2, which is the
+            // panel-local y rowCenterY (measured from the top pivot) - exactly `local.y`.
+            // The drawn X bars have an extent of ~±15 px from center (41.6 px at 45 deg).
             return Mathf.Abs(local.x - SongDeleteCenterX) <= SongDeleteVisualRadius
                 && Mathf.Abs(local.y - _rowCenterY[_hoverRow]) <= SongDeleteVisualRadius;
         }
@@ -1156,23 +1148,23 @@ namespace BeatSaber
         {
             if (!Visible || _handAnchor == null || _cam == null) return;
 
-            // Billboards zum Headset (NICHT in Richtung der anderen Hand): die Tafel darf sich
-            // nicht mit der Pointer-Hand mitdrehen. Nur leicht nach hinten gekippt.
+            // Billboards toward the headset (NOT toward the other hand): the panel must
+            // not rotate along with the pointer hand. Only slightly tilted backward.
             Vector3 toHeadset = _handAnchor.position - _cam.transform.position;
             if (toHeadset.sqrMagnitude < 0.0001f) return;
             transform.rotation = Quaternion.LookRotation(toHeadset.normalized, Vector3.up)
                                  * Quaternion.Euler(MenuTiltDeg, 0f, 0f);
 
-            // Feste Unterkante: Die Tafel-UNTERKANTE liegt um `MenuBottomClearance` über dem
-            // Controller (in Blickrichtung um `MenuForwardOffset` weiter weg). Der Pivot ist die
-            // Oberkante, also die volle Panelhöhe entlang der Tafel-„Hoch"-Achse aufschlagen.
+            // Fixed bottom edge: the panel's BOTTOM EDGE lies `MenuBottomClearance` above the
+            // controller (farther away by `MenuForwardOffset` in view direction). The pivot is the
+            // top edge, so add the full panel height along the panel's "up" axis.
             float panelH = (_panel != null ? _panel.sizeDelta.y : 0f) * Mathf.Abs(transform.lossyScale.y);
             Vector3 bottom = _handAnchor.position
                              + Vector3.up * MenuBottomClearance
                              + _cam.transform.forward * MenuForwardOffset;
             transform.position = bottom + transform.up * panelH;
 
-            // Dialog (eigenes Overlay-Canvas) folgt der Tafel und bleibt mittig darüber.
+            // Dialog (its own overlay canvas) follows the panel and stays centered above it.
             if (_confirmVisible) PlaceConfirmOverPanel();
         }
     }

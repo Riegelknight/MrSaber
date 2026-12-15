@@ -1,29 +1,29 @@
 using UnityEngine;
 
-namespace BeatSaber
+namespace QuestSaber
 {
     /// <summary>
-    /// Verzögert das Audiosignal seines GameObjects um eine einstellbare Anzahl
-    /// Millisekunden (Audio-Offset). Siehe Klassendokumentation oben.
+    /// Delays the audio signal of its GameObject by a configurable number
+    /// of milliseconds (audio offset).
     /// </summary>
     public sealed class AudioDelayFilter : MonoBehaviour
     {
-        /// <summary>Slew-Rate: max. Verschiebung des Lesezeigers je Audio-Callback
-        /// (Sekunden). Unity ruft OnAudioFilterRead ~alle 20 ms auf (~50/s) → 0,02 s je
-        /// Callback ≈ 1 s Drift pro Sekunde — eine Änderung ist in Bruchteilen einer
-        /// Sekunde hörbar, ohne Klick.</summary>
+        /// <summary>Slew rate: max. shift of the read pointer per audio callback
+        /// (seconds). Unity calls OnAudioFilterRead roughly every 20 ms (~50/s) -> 0.02 s per
+        /// callback ~ 1 s drift per second - a change is audible within a fraction of a
+        /// second, without a click.</summary>
         private const float MaxSlewSecondsPerCallback = 0.02f;
 
-        /// <summary>Pufferreserve über der größten Offset-Einstellung (Sekunden).</summary>
+        /// <summary>Buffer headroom above the largest offset setting (seconds).</summary>
         private const float BufferHeadroomSeconds = 0.2f;
 
-        private float[] _ring;             // interleaved Ringpuffer (frames × channels)
+        private float[] _ring;             // interleaved ring buffer (frames x channels)
         private int _channels;
         private int _sampleRate;
         private int _ringFrames;
-        private int _writeFrame;           // Schreibzeiger (Frame-Index im Ring)
-        private float _delaySamples;       // aktueller Leseabstand (fraktional, Samples)
-        private float _targetSeconds;      // Ziel-Verzögerung (Hauptthread → Audithread)
+        private int _writeFrame;           // write pointer (frame index in the ring)
+        private float _delaySamples;       // current read distance (fractional, samples)
+        private float _targetSeconds;      // target delay (main thread -> audio thread)
 
         public void SetOffset(float offsetSeconds)
         {
@@ -35,14 +35,14 @@ namespace BeatSaber
             if (delay > maxDelay) delay = maxDelay;
             _targetSeconds = delay;
             if (Mathf.Abs(delay - baseDelay) > 0.0005f)
-                Debug.Log($"[BeatSaber] Audio-Offset = {offsetSeconds * 1000f:0} ms " +
-                          $"(Musik-Verzögerung {delay * 1000f:0} ms; Noten unangetastet)");
+                Debug.Log($"[QuestSaber] Audio offset = {offsetSeconds * 1000f:0} ms " +
+                          $"(music delay {delay * 1000f:0} ms; notes untouched)");
         }
 
         private void OnEnable()
         {
-            // Sample-Rate vom Audio-System lesen (PICO: üblich 48 kHz); die Kanalzahl
-            // liefert erst der Callback — der Puffer entsteht dann einmalig.
+            // Read the sample rate from the audio system (usually 48 kHz); the channel
+            // count is only provided by the callback - the buffer is then created once.
             _sampleRate = AudioSettings.outputSampleRate;
             if (_sampleRate <= 0) _sampleRate = 48000;
         }
@@ -51,7 +51,7 @@ namespace BeatSaber
         {
             int sampleRate = _sampleRate;
 
-            // Puffer einmalig anhand der echten Kanalzahl anlegen (keine Unity-API nötig).
+            // Create the buffer once based on the real channel count (no Unity API needed).
             if (_ring == null || _channels != channels || _ringFrames == 0)
             {
                 _channels = channels;
@@ -69,9 +69,9 @@ namespace BeatSaber
             int write = _writeFrame;
             int frameCount = data.Length / ch;
 
-            // Der Ring wird IMMER mitgeschrieben (billiges Kopieren) — so ist er beim
-            // Umschalten von Durchreichen auf Verzögern bereits „warm" und es entsteht
-            // keine Lücke/Garbage am Übergang.
+            // The ring is ALWAYS written along (cheap copying) - that way it is already
+            // "warm" when switching from pass-through to delay, and no gap/garbage
+            // occurs at the transition.
             for (int f = 0; f < frameCount; f++)
             {
                 int w = (write + f) % ring;
@@ -83,7 +83,7 @@ namespace BeatSaber
             float delay = _delaySamples;
             float target = _targetSeconds * sampleRate;
 
-            // Neutraler Durchreich-Modus: nur schreiben (Ring bleibt warm), Ausgabe unverändert.
+            // Neutral pass-through mode: only write (ring stays warm), output unchanged.
             if (delay < 0.5f && target < 0.5f)
             {
                 _writeFrame = (write + frameCount) % ring;
@@ -91,21 +91,21 @@ namespace BeatSaber
                 return;
             }
 
-            // Ziel-Annäherung (Slew) — Klick-freies Nachziehen bei Menü-Änderungen.
+            // Target approach (slew) - click-free tracking during menu changes.
             float maxStep = MaxSlewSecondsPerCallback * sampleRate;
             if (target - delay > maxStep) delay += maxStep;
             else if (delay - target > maxStep) delay -= maxStep;
             else delay = target;
 
-            // Sicherheitsklemmung: Leseabstand bleibt stets ≥ 1 Frame unter der
-            // Ringgröße (sonst liese sich der fraktionale Lesezeiger überholen).
+            // Safety clamp: the read distance always stays >= 1 frame below the
+            // ring size (otherwise the fractional read pointer could be overtaken).
             int maxDelaySamples = ring - 2;
             if (delay > maxDelaySamples) delay = maxDelaySamples;
 
-            // Verzögert zurücklesen: Leseposition = write − delay (fraktional → linearer
-            // Lerp der zwei Nachbarrames). delay ≥ 0 ⇒ der Lesezeiger liegt nie vor dem
-            // Schreibzeiger; Offsets ≤ 0,3 s sind weit unter der Ringgröße, die Samples
-            // wurden also bereits geschrieben.
+            // Read back delayed: read position = write - delay (fractional -> linear
+            // lerp of the two neighboring frames). delay >= 0 => the read pointer is never
+            // ahead of the write pointer; offsets <= 0.3 s are far below the ring size, so the
+            // samples have already been written.
             int delayInt = (int)delay;
             float frac = delay - delayInt;
             for (int f = 0; f < frameCount; f++)
