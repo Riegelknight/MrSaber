@@ -12,7 +12,8 @@ QuestSaber itself is never changed. PICO-only code lives in Assets/PicoPort and 
 - Unity 6 -> 2022 API names (linearVelocity -> velocity ...).
 - PICO values: saber mount of the PICO 4 controller pose, song folders of the official Beat Saber on the PICO,
   storage permission for Android 10.
-Every patch must apply exactly once, otherwise the script stops and names it (the Quest code changed).
+Every patch must apply exactly once, otherwise the script stops BEFORE writing anything and names it.
+Only files whose bytes change are written; line endings and BOMs are kept.
 """
 import os, re, shutil, sys
 
@@ -71,6 +72,9 @@ PATCHES = [
      "                roots.Add(SongsRootPath);\n                roots.Add(ImportedSongsPath);\n"),
     (B + "Platform/SafSongFolder.cs", "public const string VisibleFolderName = \"QuestSaberSongs\";",
      "public const string VisibleFolderName = \"MrSaberSongs\";   // PICO port"),
+    # the Java side creates the visible song folder: same name as the C# side above
+    ("Plugins/Android/SafHelper.java", "public static final String VISIBLE_FOLDER = \"QuestSaberSongs\";",
+     "public static final String VISIBLE_FOLDER = \"MrSaberSongs\";   // PICO port"),
     (B + "Core/ProjectInfo.cs", "public const string DeviceName = \"Meta Quest 3\";",
      "public const string DeviceName = \"PICO 4\";"),
     (B + "Core/ProjectInfo.cs", "public static string BuildStamp => \"QuestSaber \" + Application.version",
@@ -102,34 +106,56 @@ def is_excluded(rel):
     r = rel.replace(os.sep, "/")
     return any(r == e or r == e + ".meta" for e in EXCLUDE)
 
-def copy_file(rel, wanted):
-    src = os.path.join(SRC, rel)
-    dst = os.path.join(DST, rel)
-    wanted.add(rel.replace(os.sep, "/"))
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if rel.endswith(".cs"):
-        text = open(src, encoding="utf-8-sig").read()
-        for a, b in RENAMES: text = re.sub(a, b, text)
-        old = open(dst, encoding="utf-8-sig").read() if os.path.exists(dst) else None
-        if old != text: open(dst, "w", encoding="utf-8").write(text)
+PATCHED = {p for p, _, _ in PATCHES}
+
+def build(rel, plan):
+    """Final bytes of one file: QuestSaber's bytes, for code with renames and patches applied.
+    Line endings and a BOM of the source are kept, so an unchanged file stays byte-identical."""
+    key = rel.replace(os.sep, "/")
+    raw = open(os.path.join(SRC, rel), "rb").read()
+    if key.endswith(".cs") or key in PATCHED:
+        bom = raw.startswith(b"\xef\xbb\xbf")
+        text = raw.decode("utf-8-sig")
+        crlf = "\r\n" in text
+        text = text.replace("\r\n", "\n")
+        if key.endswith(".cs"):
+            for a, b in RENAMES: text = re.sub(a, b, text)
+        plan[key] = [text, crlf, bom]
     else:
-        if not (os.path.exists(dst) and open(src, "rb").read() == open(dst, "rb").read()):
-            shutil.copyfile(src, dst)
+        plan[key] = raw
 
 def main():
     if not os.path.isdir(SRC): sys.exit("QuestSaber nicht gefunden: " + SRC)
-    wanted = set()
+    # 1) everything is built in memory first ...
+    plan = {}
     for d in SYNC_DIRS:
         base = os.path.join(SRC, d)
         if not os.path.isdir(base): continue
-        if os.path.exists(base + ".meta"): copy_file(d + ".meta", wanted)
+        if os.path.exists(base + ".meta"): build(d + ".meta", plan)
         for root, dirs, files in os.walk(base):
             for name in files:
                 rel = os.path.relpath(os.path.join(root, name), SRC)
-                if not is_excluded(rel): copy_file(rel, wanted)
+                if not is_excluded(rel): build(rel, plan)
     for f in SYNC_FILES:
         for rel in (f, f + ".meta"):
-            if os.path.exists(os.path.join(SRC, rel)): copy_file(rel, wanted)
+            if os.path.exists(os.path.join(SRC, rel)): build(rel, plan)
+    # 2) ... every patch must fit exactly once - otherwise NOTHING is written (no half-synced state)
+    for path, a, b in PATCHES:
+        entry = plan.get(path)
+        n = entry[0].count(a) if entry else 0
+        if n != 1: sys.exit("PATCH passt nicht (%dx), nichts geschrieben: %s :: %s" % (n, path, a.strip()[:70]))
+        entry[0] = entry[0].replace(a, b)
+    # 3) write only files whose bytes really change (no churn)
+    written = 0
+    for key, v in plan.items():
+        if isinstance(v, list):
+            text, crlf, bom = v
+            if crlf: text = text.replace("\n", "\r\n")
+            v = (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
+        dst = os.path.join(DST, key)
+        if os.path.exists(dst) and open(dst, "rb").read() == v: continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        open(dst, "wb").write(v); written += 1
     # files that are gone in QuestSaber go away here too (only inside the mirrored folders)
     removed = 0
     for d in SYNC_DIRS:
@@ -138,7 +164,7 @@ def main():
         for root, dirs, files in os.walk(base, topdown=False):
             for name in files:
                 rel = os.path.relpath(os.path.join(root, name), DST).replace(os.sep, "/")
-                if rel in wanted or is_excluded(rel): continue
+                if rel in plan or is_excluded(rel): continue
                 os.remove(os.path.join(root, name)); removed += 1
             if root != base and not os.listdir(root):
                 os.rmdir(root)
@@ -147,17 +173,11 @@ def main():
         p = os.path.join(DST, d)
         if os.path.isdir(p): shutil.rmtree(p); removed += 1
         if os.path.exists(p + ".meta"): os.remove(p + ".meta")
-    for path, a, b in PATCHES:
-        f = os.path.join(DST, path)
-        text = open(f, encoding="utf-8-sig").read()
-        n = text.count(a)
-        if n != 1: sys.exit("PATCH passt nicht (%dx): %s :: %s" % (n, path, a.strip()[:70]))
-        open(f, "w", encoding="utf-8").write(text.replace(a, b))
     # MrSaber is named after the QuestSaber state it was synced from
     ps = open(os.path.join(QUEST, "ProjectSettings", "ProjectSettings.asset"), encoding="utf-8").read()
     ver = re.search(r"^\s*bundleVersion: (\S+)", ps, re.M).group(1)
     code = re.search(r"^\s*AndroidBundleVersionCode: (\d+)", ps, re.M).group(1)
     open(os.path.join(HERE, "Tools", "quest_version.txt"), "w").write(ver + " " + code + "\n")
-    print("ok: %d Dateien aus %s, %d alte entfernt, Stand %s" % (len(wanted), SRC, removed, ver))
+    print("ok: %d Dateien, %d geschrieben, %d alte entfernt, Stand %s" % (len(plan), written, removed, ver))
 
 main()

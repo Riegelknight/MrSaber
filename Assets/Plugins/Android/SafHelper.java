@@ -68,7 +68,7 @@ public final class SafHelper {
      * v1.8 .. v1.11.6 it sat inside Download, which the Files app's aggregated views listed
      * as a flood of files (see {@link #prepareVisibleSongFolder}).
      */
-    public static final String VISIBLE_FOLDER = "QuestSaberSongs";
+    public static final String VISIBLE_FOLDER = "MrSaberSongs";   // PICO port
 
     // v1.13.3: the ".nomedia" marker is GONE. It only ever kept the MEDIA library away from
     // the song files (never the Files app's aggregated views - see prepareVisibleSongFolder),

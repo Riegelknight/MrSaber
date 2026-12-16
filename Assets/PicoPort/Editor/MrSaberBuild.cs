@@ -118,11 +118,22 @@ namespace QuestSaber.PicoTools
                 var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe",
                     "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -ApkPath \"" + apk + "\"")
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-                var p = System.Diagnostics.Process.Start(psi);
-                if (p == null) return;
-                string output = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(15 * 60 * 1000);
-                Debug.Log("[MrSaber] APK auf PICO kopieren (exit " + (p.HasExited ? p.ExitCode : -1) + "):\n" + output);
+                using (var p = new System.Diagnostics.Process { StartInfo = psi })
+                {
+                    // read asynchronously so the timeout really works (a hung MTP copy cannot block the build)
+                    var sb = new System.Text.StringBuilder();
+                    p.OutputDataReceived += (_, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    if (!p.WaitForExit(15 * 60 * 1000))
+                    {
+                        try { p.Kill(); } catch { }
+                        Debug.LogWarning("[MrSaber] APK auf PICO kopieren: Zeitlimit (15 min) überschritten.");
+                        return;
+                    }
+                    p.WaitForExit();
+                    Debug.Log("[MrSaber] APK auf PICO kopieren (exit " + p.ExitCode + "):\n" + sb);
+                }
             }
             catch (Exception e) { Debug.LogWarning("[MrSaber] Push auf PICO übersprungen: " + e.Message); }
         }
