@@ -11,7 +11,7 @@ https://youtu.be/XaOJp0y6dqE
 ## Installation
 
 1. Download the APK using the Pico Browser, or transfer it from your PC into your Pico's Download folder: <https://github.com/Riegelknight/MrSaber/releases/latest>
-2. Install via **File Manager** -> **Download** -> `MrSaber-apk9.apk`.
+2. Install via **File Manager** -> **Download** -> `MrSaber-apk12.apk`.
 3. The game will now appear in your library under **Unknown Sources**.
 
 Demo song: "Death to Disco" by Freeek
@@ -54,7 +54,7 @@ Wow, that's it?! Songs are automatically unpacked (if necessary) and moved to `/
 
 1. Unity 2022.3.62f3 with Android Build Support – Package: `com.unity.template.mixedreality` — <https://unity.com/releases/editor/archive>
 2. `Packages/manifest.json` → Check PICO SDK path (SDK: <https://github.com/Pico-Developer/PICO-Unity-Integration-SDK>, Release `release_3.0.0`)
-3. Bundle `1.1.0`, minSdk (Android) 29
+3. Bundle `apk12` (versionCode `1400`), minSdk (Android) 29
 
 ## Origins & Credits
 

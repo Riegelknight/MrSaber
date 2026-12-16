@@ -56,7 +56,7 @@ public class Bloomfog : ScriptableRendererFeature
     public static Texture OutputTexture => null;
 
     /// <summary>Shown in the debug log (shared code). The URP 14 pass sets the global itself.</summary>
-    public static string Status = "urp14";
+    public static string Status = "never recorded";
 
     private BloomFogPass bloomFogPass;
 
@@ -144,6 +144,7 @@ public class Bloomfog : ScriptableRendererFeature
 
         public override void Execute(ScriptableRenderContext context, ref RenderingData renderingData)
         {
+            Status = Enabled ? "ok " + settings.textureWidth + "x" + settings.textureHeight : "disabled";
             if(!Enabled)
             {
                 if(!string.IsNullOrEmpty(settings.outputTextureName))
